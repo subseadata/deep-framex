@@ -1,0 +1,503 @@
+"""
+deep-framex GUI
+=======================
+A small PySide6 GUI to build (and load) the extraction_spec.yaml used by
+deep-framex.
+
+Tabs:  Rules | Sensors | Metadata | StartTime| Settings
+
+    uv sync --extra gui
+    uv run deep-framex-gui
+"""
+
+import copy
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+from PySide6.QtCore import (
+    QProcess,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+    QProgressBar,
+    QPlainTextEdit,
+)
+
+from .helpers import (
+    button,
+    dump_spec
+)
+
+from .tab_rules import RulesTab
+from .tab_sensors import SensorsTab
+from .tab_metadata import MetadataTab
+from .tab_startime import StartTimeTab
+from .tab_settings import SettingsTab
+
+HANDLED_TOP_LEVEL = {
+    "rules",
+    "sensors",
+    "metadata",
+    "video_start_times",
+    "video_times_from_filename",
+    "filename_template",
+    "initial_offset_s",
+    "interpolation_window",
+    "stream_output",
+    "max_workers",
+    "xmp_namespace_uri",
+    "xmp_namespace_prefix",
+}
+
+
+class ProcessOutputWindow(QDialog):
+    process_completed = Signal()
+
+    def __init__(self, spec_path: Path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("deep-framex output")
+        self.resize(760, 500)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        self._spec_path = spec_path
+        self._completion_notified = False
+
+        layout = QVBoxLayout(self)
+        self.output = QPlainTextEdit()
+        self.output.setReadOnly(True)
+        layout.addWidget(self.output, 1)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setTextVisible(False)
+        layout.addWidget(self.progress_bar)
+
+        bottom = QHBoxLayout()
+        self.status = QLabel("Running deep-framex…")
+        bottom.addWidget(self.status, 1)
+        self.close_button = button("Close", self.close)
+        bottom.addWidget(self.close_button)
+        layout.addLayout(bottom)
+
+        self.process = QProcess(self)
+        self.process.setProcessChannelMode(
+            QProcess.ProcessChannelMode.MergedChannels
+        )
+        self.process.readyReadStandardOutput.connect(self._read_output)
+        self.process.finished.connect(self._on_finished)
+        self.process.errorOccurred.connect(self._on_error)
+
+    def start(self, program: str, arguments: list[str]):
+        self.process.start(program, arguments)
+
+    def _read_output(self):
+        output = bytes(self.process.readAllStandardOutput()).decode(
+            "utf-8", errors="replace"
+        )
+        if output:
+            self.output.insertPlainText(output)
+            scrollbar = self.output.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+
+    def _on_finished(self, exit_code, exit_status):
+        self._read_output()
+        if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
+            self.status.setText("Finished successfully.")
+        else:
+            self.status.setText(f"Process exited with code {exit_code}.")
+        self.progress_bar.setVisible(False)
+        self._cleanup_spec()
+        self._notify_completed()
+
+    def _on_error(self, error):
+        message = self.process.errorString()
+        self.output.appendPlainText(f"\nProcess error: {message}")
+        if error == QProcess.ProcessError.FailedToStart:
+            self.status.setText("Failed to start deep-framex.")
+            self.progress_bar.setVisible(False)
+            self._cleanup_spec()
+            self._notify_completed()
+
+    def _notify_completed(self):
+        if not self._completion_notified:
+            self._completion_notified = True
+            self.process_completed.emit()
+
+    def _cleanup_spec(self):
+        try:
+            self._spec_path.unlink(missing_ok=True)
+        except OSError as exc:
+            self.output.appendPlainText(
+                f"\nCould not remove temporary spec {self._spec_path}: {exc}"
+            )
+
+    def closeEvent(self, event):
+        if self.process.state() != QProcess.ProcessState.NotRunning:
+            answer = QMessageBox.question(
+                self,
+                "Stop deep-framex?",
+                "Deep-framex is still running. Stop the process and close this window?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.status.setText("Stopping deep-framex…")
+            self.close_button.setEnabled(False)
+            self.process.kill()
+        self._cleanup_spec()
+        event.accept()
+
+
+# --------------------------------------------------------------------------
+# Main window
+# --------------------------------------------------------------------------
+class MainWindow(QMainWindow):
+    def __init__(self, path: str | None = None):
+        super().__init__()
+        self.resize(1200, 850)
+        self._path: str | None = None
+        self._extra: dict = {}  # top-level keys the editor does not handle (kept verbatim)
+        self._run_window: ProcessOutputWindow | None = None
+
+        top = QHBoxLayout()
+        top.addWidget(button("New", self.new_spec))
+        top.addWidget(button("Load YAML…", self.load))
+        top.addSpacing(10)
+        top.addWidget(button("Save", self.save))
+        top.addWidget(button("Save as…", lambda: self.save(save_as=True)))
+        top.addSpacing(10)
+        top.addWidget(QLabel("Source:"))
+        self.source = QLineEdit()
+        self.source.setPlaceholderText("one or more video file paths, or a single directory path")
+        top.addWidget(self.source, 1)
+        top.addWidget(button("Videos", self.select_files))
+        top.addWidget(button("Folder", self.select_folder))
+
+
+        self.sensors = SensorsTab()
+        self.rules = RulesTab(self.available_names)
+        self.metadata = MetadataTab()
+        self.startimes = StartTimeTab(self.source)
+        self.settings = SettingsTab()
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.rules, "Rules")
+        self.tabs.addTab(self.sensors, "Sensors")
+        self.tabs.addTab(self.metadata, "Metadata")
+        self.tabs.addTab(self.startimes, "Start Times")
+        self.tabs.addTab(self.settings, "Settings")
+        self.tabs.currentChanged.connect(lambda *_: self._refresh_dependents())
+
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel("Output folder:"))
+        self.output_dir = QLineEdit("frames")
+        bottom.addWidget(self.output_dir, 1)
+        bottom.addWidget(button("Browse…", self.browse_output_folder))
+        bottom.addSpacing(200)
+        self.plann = QCheckBox("plan")
+        self.plann.setToolTip("dry-run: plan extraction without decoding frames")
+        bottom.addWidget(self.plann)
+        self.run_button = button("Run Deep-Framex", self.run_deep_framex)
+        bottom.addWidget(self.run_button)
+
+        central = QWidget()
+        lay = QVBoxLayout(central)
+        lay.addLayout(top)
+        lay.addWidget(self.tabs, 1)
+        lay.addLayout(bottom)
+        self.setCentralWidget(central)
+
+        QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.load)
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self.save)
+
+        self.rules.add_rule()
+        self._update_title()
+        if path:
+            self.load_path(path)
+
+    # ---- cross-tab helpers --------------------------------------------------------
+    def available_names(self) -> list[str]:
+        names = list(self.sensors.names())
+        m = self._extra.get("mappings")
+        if isinstance(m, dict):
+            names += [str(k) for k in m if k not in ("timestamp", "timestamp_format")]
+        return list(dict.fromkeys(names))
+
+    def _refresh_dependents(self):
+        self.rules.refresh_columns()
+        self.settings.set_variable_choices(self.available_names(), self.metadata.keys())
+
+    def _update_title(self):
+        self.setWindowTitle(f"deep-framex — {self._path or 'untitled'}")
+
+    # ---- build / apply -------------------------------------------------------------
+    def build_spec(self) -> dict:
+        spec = {"rules": self.rules.to_list()}
+        spec.update(copy.deepcopy(self._extra))
+        sensors = self.sensors.to_list()
+        if sensors:
+            spec["sensors"] = sensors
+        meta = self.metadata.to_dict()
+        if meta:
+            spec["metadata"] = meta
+        spec.update(self.settings.to_dict())
+        spec.update(self.startimes.to_dict())
+        return spec
+
+    def apply_spec(self, data: dict, path: str | None):
+        warnings: list[str] = []
+        self._path = path
+        self.sensors.base_dir = str(Path(path).parent) if path else None
+        self._extra = {k: v for k, v in data.items() if k not in HANDLED_TOP_LEVEL}
+        self.sensors.from_list(data.get("sensors"), warnings)
+        self.rules.from_list(data.get("rules"), warnings)
+        self.metadata.from_dict(data.get("metadata"), warnings)
+        self.settings.from_dict(data, warnings)
+        self.startimes.from_dict(data, warnings)
+
+        self._refresh_dependents()
+        self._update_title()
+        msg = "Loaded."
+        if self._extra:
+            msg = f"Loaded. Kept unchanged (not editable here): {', '.join(self._extra)}."
+        self.statusBar().showMessage(msg, 8000)
+        if warnings:
+            QMessageBox.warning(self, "Loaded with warnings", "\n".join(f"• {w}" for w in warnings))
+
+    # ---- actions ---------------------------------------------------------------------
+    def new_spec(self):
+        self.apply_spec({}, None)
+        self.rules.add_rule()
+
+    def load(self):
+        start = str(Path(self._path).parent) if self._path else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Load spec", start, "YAML (*.yaml *.yml);;All files (*)")
+        if path:
+            self.load_path(path)
+
+    def load_path(self, path: str):
+        try:
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            QMessageBox.critical(self, "Cannot load file", f"{path}\n\n{exc}")
+            return
+        if not isinstance(data, dict):
+            QMessageBox.critical(self, "Cannot load file", "The file is not a YAML mapping (no 'rules' section found).")
+            return
+        self.apply_spec(data, path)
+
+    def validate_all(self):
+        names = self.available_names()
+        errors, warnings = [], []
+        for e, w in (
+            self.rules.validate(names),
+            self.sensors.validate(),
+            self.metadata.validate(),
+            self.settings.validate(),
+            self.startimes.validate(),
+        ):
+            errors += e
+            warnings += w
+        return errors, warnings
+
+    def save(self, save_as: bool = False):
+        self._refresh_dependents()
+        errors, warnings = self.validate_all()
+        if errors:
+            QMessageBox.critical(
+                self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
+            )
+            return
+        if warnings:
+            ans = QMessageBox.question(
+                self,
+                "Warnings",
+                "\n".join(f"• {w}" for w in warnings) + "\n\nSave anyway?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+            )
+            if ans != QMessageBox.StandardButton.Save:
+                return
+        path = self._path
+        if save_as or not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save spec", path or "extraction_spec.yaml", "YAML (*.yaml *.yml)"
+            )
+            if not path:
+                return
+            if not Path(path).suffix:
+                path += ".yaml"
+        try:
+            Path(path).write_text(dump_spec(self.build_spec()), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Cannot save file", f"{path}\n\n{exc}")
+            return
+        self._path = path
+        self.sensors.base_dir = str(Path(path).parent)
+        self._update_title()
+        self.statusBar().showMessage(f"Saved {path}", 8000)
+
+    def browse_output_folder(self):
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select output folder",
+            self.output_dir.text().strip() or "frames",
+        )
+        if folder:
+            self.output_dir.setText(folder)
+
+    def run_deep_framex(self):
+        if (
+            self._run_window is not None
+            and self._run_window.process.state() != QProcess.ProcessState.NotRunning
+        ):
+            self._run_window.show()
+            self._run_window.raise_()
+            self._run_window.activateWindow()
+            return
+
+        source_text = self.source.text().strip()
+        if not source_text:
+            QMessageBox.critical(self, "Cannot run", "Select a video source first.")
+            return
+        if Path(source_text).is_dir():
+            source_args = [source_text]
+        else:
+            source_args = [
+                path.strip() for path in source_text.split(",") if path.strip()
+            ]
+        if not source_args:
+            QMessageBox.critical(self, "Cannot run", "Select a video source first.")
+            return
+
+        output_dir = self.output_dir.text().strip()
+        if not output_dir:
+            QMessageBox.critical(self, "Cannot run", "Choose an output folder.")
+            return
+
+        self._refresh_dependents()
+        errors, warnings = self.validate_all()
+        if errors:
+            QMessageBox.critical(
+                self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
+            )
+            return
+        if warnings:
+            answer = QMessageBox.question(
+                self,
+                "Warnings",
+                "\n".join(f"• {warning}" for warning in warnings)
+                + "\n\nRun anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        spec_path = None
+        try:
+            spec_text = dump_spec(self.build_spec())
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                suffix=".yaml",
+                prefix="deep-framex-",
+                delete=False,
+            ) as spec_file:
+                spec_path = Path(spec_file.name)
+                spec_file.write(spec_text)
+        except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+            if spec_path is not None:
+                try:
+                    spec_path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    exc.add_note(f"Could not remove partial spec file: {cleanup_error}")
+            QMessageBox.critical(self, "Cannot create temporary spec", str(exc))
+            return
+        if spec_path is None:
+            QMessageBox.critical(
+                self, "Cannot create temporary spec", "No temporary spec file was created."
+            )
+            return
+
+        arguments = [
+            "-u",
+            "-m",
+            "deep_framex",
+            *source_args,
+            "--spec",
+            str(spec_path),
+            "--output",
+            output_dir,
+        ]
+        if self.plann.isChecked():
+            arguments.append("--plan")
+
+        output_window = ProcessOutputWindow(spec_path, self)
+        self._run_window = output_window
+        output_window.process_completed.connect(
+            lambda: self.run_button.setEnabled(True)
+        )
+        output_window.destroyed.connect(
+            lambda *_: self._clear_run_window(output_window)
+        )
+        self.run_button.setEnabled(False)
+        output_window.show()
+        output_window.start(sys.executable, arguments)
+
+    def _clear_run_window(self, window: ProcessOutputWindow):
+        if self._run_window is window:
+            self._run_window = None
+
+    def select_folder(self):
+        start = str(Path(self._path).parent) if self._path else ""
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select video folder",
+            start
+        )
+
+        if folder:
+            self.source.setText(folder)
+            self.startimes.refresh_files()
+
+    def select_files(self):
+        start = str(Path(self._path).parent) if self._path else ""
+        files = QFileDialog.getOpenFileNames(
+            self,
+            "Select video files",
+            start,
+            "Video files (*.mp4 *.avi *.mov *.mkv);;All files (*)"
+        )
+
+        if files:
+            self.source.setText(','.join(files[0]))
+            self.startimes.refresh_files()
+
+
+def main():
+    app = QApplication(sys.argv)
+    win = MainWindow(sys.argv[1] if len(sys.argv) > 1 else None)
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,607 @@
+
+"""Editor tab for importing sensor CSV files and mapping their columns."""
+
+import os
+import copy
+import csv
+import re
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QDateTime,
+    QRegularExpression,
+    Qt,
+)
+from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QButtonGroup,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .helpers import (
+    button,
+    hint,
+    arrow_buttons,
+    make_table,
+    from_qdt,
+    to_qdt,
+    utc_edit,
+    now_utc_iso,
+    remove_selected_row,
+    OptionalNumber,
+    Quoted,
+    editable_combo,
+    set_items,
+    FlowList
+)
+
+
+# --------------------------------------------------------------------------
+# Constants
+# --------------------------------------------------------------------------
+RECOGNISED_NAMES = ["latitude", "longitude", "depth", "altitude", "heading", "pitch", "roll"]
+NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+TIMESTAMP_FORMATS = [
+    "",
+    "%d/%m/%Y %H:%M:%S",
+    "%m/%d/%Y %H:%M:%S",
+    "%Y/%m/%d %H:%M:%S",
+    "%d/%m/%Y %H:%M:%S.%f",
+]
+
+SHIFT_RE = QRegularExpression(r"^[+-]?\d{1,3}:[0-5]\d:[0-5]\d$")
+SHIFT_RE_PY = re.compile(r"^[+-]?\d{1,3}:[0-5]\d:[0-5]\d$")
+
+# keys inside a `sensors` entry that are NOT sensor-name mappings
+SENSOR_RESERVED = {
+    "file",
+    "timestamp",
+    "timestamp_format",
+    "time_shift",
+    "start_time",
+    "interpolation_window",
+}
+
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def read_csv_preview(path: str, nrows: int = 6) -> list[list[str]]:
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+            sample = f.read(8192)
+            f.seek(0)
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+            except csv.Error:
+                dialect = csv.excel
+            rows = []
+            for row in csv.reader(f, dialect):
+                rows.append(row)
+                if len(rows) >= nrows:
+                    break
+            return rows
+    except OSError:
+        return []
+
+
+def set_items(combo: QComboBox, items):
+    """Replace the items of an editable combo, keeping the typed text."""
+    text = combo.currentText()
+    combo.blockSignals(True)
+    combo.clear()
+    combo.addItems([str(i) for i in items])
+    combo.setCurrentIndex(-1)
+    combo.setEditText(text)
+    combo.blockSignals(False)
+
+
+# --------------------------------------------------------------------------
+# Sensors tab
+# --------------------------------------------------------------------------
+class SensorsTab(QWidget):
+    def __init__(self):
+        super().__init__()
+        self._entries: list[dict] = []
+        self._row = -1
+        self._loading = False
+        self._headers: list[str] = []
+        self.base_dir: str | None = None  # folder of the loaded YAML (to resolve relative CSV paths)
+
+        # ---- left: list of sensor files
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self._on_row)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.addWidget(QLabel("<b>Sensor files</b>"))
+        ll.addWidget(self.list, 1)
+        lb = QHBoxLayout()
+        lb.addWidget(button("+ Add", self.add_entry))
+        lb.addWidget(button("Duplicate", self.duplicate_entry))
+        lb.addWidget(button("Delete", self.delete_entry))
+        lb.addStretch(1)
+        for b in arrow_buttons(lambda: self.move_entry(-1), lambda: self.move_entry(1)):
+            lb.addWidget(b)
+        ll.addLayout(lb)
+
+        # ---- right: editor (scrollable)
+        self.editor = QWidget()
+        el = QVBoxLayout(self.editor)
+
+        # file
+        fg = QGroupBox("CSV file")
+        fl = QVBoxLayout(fg)
+        fr = QHBoxLayout()
+        self.file_edit = QLineEdit()
+        self.file_edit.setPlaceholderText("path/to/sensors.csv")
+        self.file_edit.textChanged.connect(self._changed)
+        self.file_edit.editingFinished.connect(self._refresh_headers)
+        fr.addWidget(self.file_edit, 1)
+        fr.addWidget(button("Browse…", self._browse))
+        fl.addLayout(fr)
+        self.preview = QTableWidget(0, 0)
+        self.preview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview.setMaximumHeight(150)
+        self.preview.verticalHeader().setVisible(False)
+        fl.addWidget(self.preview)
+        el.addWidget(fg)
+
+        # timestamp
+        tg = QGroupBox("Timestamp")
+        tl = QFormLayout(tg)
+        self.rb_single = QRadioButton("One column")
+        self.rb_split = QRadioButton("Date + time columns")
+        self.rb_single.setChecked(True)
+        grp = QButtonGroup(self)
+        grp.addButton(self.rb_single)
+        grp.addButton(self.rb_split)
+        row = QHBoxLayout()
+        row.addWidget(self.rb_single)
+        row.addWidget(self.rb_split)
+        row.addStretch(1)
+        tl.addRow("Layout:", row)
+        self.lbl_a = QLabel("Timestamp column:")
+        self.ts_a = editable_combo(placeholder="CSV column")
+        self.lbl_b = QLabel("Time column:")
+        self.ts_b = editable_combo(placeholder="CSV column")
+        self.fmt = editable_combo(TIMESTAMP_FORMATS[1:], "auto-detect (ISO 8601, dotted dates)")
+        tl.addRow(self.lbl_a, self.ts_a)
+        tl.addRow(self.lbl_b, self.ts_b)
+        tl.addRow("timestamp_format:", self.fmt)
+        tl.addRow(
+            hint(
+                "Leave the format empty for ISO 8601 and dotted dates (01.09.2022 00:00:00). "
+                "Slash-separated dates (01/09/2022) ALWAYS need a format. Timestamps without "
+                "a timezone are assumed to be UTC."
+            )
+        )
+        self.rb_single.toggled.connect(self._mode_changed)
+        self.ts_a.editTextChanged.connect(self._changed)
+        self.ts_b.editTextChanged.connect(self._changed)
+        self.fmt.editTextChanged.connect(self._changed)
+        el.addWidget(tg)
+
+        # mappings
+        mg = QGroupBox("Columns to read")
+        ml = QVBoxLayout(mg)
+        self.map_table = make_table(["Name used by the tool", "Column in the CSV"])
+        ml.addWidget(self.map_table)
+        mb = QHBoxLayout()
+        mb.addWidget(button("+ Add column", self._add_map_clicked))
+        mb.addWidget(button("Remove", self._remove_map_clicked))
+        mb.addStretch(1)
+        for b in arrow_buttons(lambda: self._move_map(-1), lambda: self._move_map(1)):
+            mb.addWidget(b)
+        ml.addLayout(mb)
+        ml.addWidget(
+            hint(
+                "Names: letters, digits and underscores only. latitude, longitude, depth, "
+                "altitude, heading, pitch and roll are written to EXIF / iFDO automatically; "
+                "any other name goes to the XMP layer. Two files cannot use the same name."
+            )
+        )
+        el.addWidget(mg)
+
+        # clock correction
+        cg = QGroupBox("Clock correction (this logger)")
+        cl = QFormLayout(cg)
+        self.rb_none = QRadioButton("None")
+        self.rb_shift = QRadioButton("Shift (time_shift)")
+        self.rb_start = QRadioButton("Set earliest reading (start_time)")
+        self.rb_none.setChecked(True)
+        self.corr_group = QButtonGroup(self)
+        for rb in (self.rb_none, self.rb_shift, self.rb_start):
+            self.corr_group.addButton(rb)
+            rb.toggled.connect(self._corr_changed)
+        cl.addRow(self.rb_none)
+        self.shift_edit = QLineEdit()
+        self.shift_edit.setPlaceholderText("-01:30:00  (signed HH:MM:SS)")
+        self.shift_edit.setValidator(QRegularExpressionValidator(SHIFT_RE))
+        self.shift_edit.textChanged.connect(self._changed)
+        cl.addRow(self.rb_shift, self.shift_edit)
+        self.start_edit = utc_edit()
+        self.start_edit.dateTimeChanged.connect(self._changed)
+        cl.addRow(self.rb_start, self.start_edit)
+        cl.addRow(
+            hint(
+                "Use when the logger's clock disagreed with the video clock. Only one of the "
+                "two can be used. Neither corrects clock drift; check with --plan."
+            )
+        )
+        el.addWidget(cg)
+
+        # interpolation window
+        ig = QGroupBox("Interpolation")
+        il = QFormLayout(ig)
+        win = QSpinBox()
+        win.setRange(1, 1000)
+        win.setValue(2)
+        self.window = OptionalNumber(win, "override")
+        self.window.changed.connect(self._changed)
+        il.addRow("interpolation_window:", self.window)
+        il.addRow(hint("Readings used on each side of a frame. Unchecked = the global default (Settings tab)."))
+        el.addWidget(ig)
+        el.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.editor)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(left)
+        split.addWidget(scroll)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 3)
+        lay = QVBoxLayout(self)
+        lay.addWidget(split)
+        self._populate(None)
+
+    # ---- entries list ----------------------------------------------------
+    @staticmethod
+    def _new_entry():
+        return {
+            "file": "",
+            "ts_mode": "single",
+            "ts": ["", ""],
+            "ts_format": "",
+            "mappings": [],
+            "corr": "none",
+            "shift": "",
+            "start": now_utc_iso(),
+            "window": None,
+        }
+
+    @staticmethod
+    def _label(e):
+        name = Path(e["file"]).name if e["file"] else "(no file yet)"
+        n = len([m for m in e["mappings"] if m[0]])
+        return f"{name} · {n} column(s)"
+
+    def _refresh_items(self):
+        for i, e in enumerate(self._entries):
+            self.list.item(i).setText(self._label(e))
+
+    def add_entry(self):
+        self._entries.append(self._new_entry())
+        self.list.addItem(self._label(self._entries[-1]))
+        self.list.setCurrentRow(len(self._entries) - 1)
+
+    def duplicate_entry(self):
+        r = self.list.currentRow()
+        if r < 0:
+            return
+        self._entries.insert(r + 1, copy.deepcopy(self._entries[r]))
+        self.list.insertItem(r + 1, "")
+        self._refresh_items()
+        self.list.setCurrentRow(r + 1)
+
+    def delete_entry(self):
+        r = self.list.currentRow()
+        if r < 0:
+            return
+        del self._entries[r]
+        self.list.takeItem(r)
+        self._refresh_items()
+
+    def move_entry(self, delta):
+        r = self.list.currentRow()
+        r2 = r + delta
+        if r < 0 or not 0 <= r2 < len(self._entries):
+            return
+        self._entries[r], self._entries[r2] = self._entries[r2], self._entries[r]
+        self._refresh_items()
+        self.list.setCurrentRow(r2)
+
+    # ---- editor <-> model --------------------------------------------------
+    def _on_row(self, row):
+        self._row = row
+        self._populate(self._entries[row] if 0 <= row < len(self._entries) else None)
+
+    def _populate(self, e):
+        self._loading = True
+        self.map_table.setRowCount(0)
+        if e is None:
+            self.editor.setEnabled(False)
+            self.file_edit.setText("")
+            self._headers = []
+            self.preview.clear()
+            self.preview.setRowCount(0)
+            self.preview.setColumnCount(0)
+        else:
+            self.editor.setEnabled(True)
+            self.file_edit.setText(e["file"])
+            self._refresh_headers()
+            (self.rb_split if e["ts_mode"] == "split" else self.rb_single).setChecked(True)
+            self.ts_a.setEditText(e["ts"][0])
+            self.ts_b.setEditText(e["ts"][1])
+            self.fmt.setEditText(e["ts_format"])
+            for name, col in e["mappings"]:
+                self._add_map_row(name, col)
+            {"none": self.rb_none, "shift": self.rb_shift, "start": self.rb_start}[e["corr"]].setChecked(True)
+            self.shift_edit.setText(e["shift"])
+            self.start_edit.setDateTime(to_qdt(e["start"]) or QDateTime.currentDateTimeUtc())
+            self.window.set_value(e["window"])
+            self._update_enabled()
+            self._highlight_clashes()
+        self._loading = False
+
+    def _collect(self) -> dict:
+        maps = []
+        for r in range(self.map_table.rowCount()):
+            maps.append(
+                [
+                    self.map_table.cellWidget(r, 0).currentText().strip(),
+                    self.map_table.cellWidget(r, 1).currentText(),
+                ]
+            )
+        corr = "shift" if self.rb_shift.isChecked() else "start" if self.rb_start.isChecked() else "none"
+        return {
+            "file": self.file_edit.text().strip(),
+            "ts_mode": "split" if self.rb_split.isChecked() else "single",
+            "ts": [self.ts_a.currentText(), self.ts_b.currentText()],
+            "ts_format": self.fmt.currentText(),
+            "mappings": maps,
+            "corr": corr,
+            "shift": self.shift_edit.text().strip(),
+            "start": from_qdt(self.start_edit.dateTime()),
+            "window": self.window.value(),
+        }
+
+    def _changed(self, *_):
+        if self._loading or not 0 <= self._row < len(self._entries):
+            return
+        self._entries[self._row] = self._collect()
+        self.list.item(self._row).setText(self._label(self._entries[self._row]))
+        self._highlight_clashes()
+
+    def _update_enabled(self):
+        split = self.rb_split.isChecked()
+        self.ts_b.setEnabled(split)
+        self.lbl_b.setEnabled(split)
+        self.lbl_a.setText("Date column:" if split else "Timestamp column:")
+        self.shift_edit.setEnabled(self.rb_shift.isChecked())
+        self.start_edit.setEnabled(self.rb_start.isChecked())
+
+    def _mode_changed(self, *_):
+        self._update_enabled()
+        self._changed()
+
+    def _corr_changed(self, *_):
+        self._update_enabled()
+        self._changed()
+
+    # ---- csv headers ---------------------------------------------------------
+    def _resolve(self, p: str) -> str:
+        if not p:
+            return ""
+        cands = [Path(p).expanduser()]
+        if self.base_dir and not cands[0].is_absolute():
+            cands.append(Path(self.base_dir) / p)
+        for c in cands:
+            if c.is_file():
+                return str(c)
+        return ""
+
+    def _browse(self):
+        start = str(Path(self.file_edit.text()).parent) if self.file_edit.text() else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Sensor CSV", start, "CSV / text (*.csv *.tsv *.txt);;All files (*)"
+        )
+        if path:
+            self.file_edit.setText(path)
+            self._refresh_headers()
+
+    def _refresh_headers(self):
+        rows = read_csv_preview(self._resolve(self.file_edit.text().strip()))
+        self._headers = rows[0] if rows else []
+        # preview
+        self.preview.clear()
+        if rows:
+            self.preview.setColumnCount(len(rows[0]))
+            self.preview.setHorizontalHeaderLabels(rows[0])
+            self.preview.setRowCount(len(rows) - 1)
+            for r, row in enumerate(rows[1:]):
+                for c, val in enumerate(row[: len(rows[0])]):
+                    self.preview.setItem(r, c, QTableWidgetItem(val))
+        else:
+            self.preview.setRowCount(0)
+            self.preview.setColumnCount(0)
+        # combos
+        for combo in (self.ts_a, self.ts_b):
+            set_items(combo, self._headers)
+        for r in range(self.map_table.rowCount()):
+            set_items(self.map_table.cellWidget(r, 1), self._headers)
+
+    # ---- mapping rows ----------------------------------------------------------
+    def _add_map_row(self, name="", col=""):
+        r = self.map_table.rowCount()
+        self.map_table.insertRow(r)
+        n = editable_combo(RECOGNISED_NAMES, "e.g. depth")
+        n.setEditText(name)
+        c = editable_combo(self._headers, "CSV column")
+        c.setEditText(col)
+        n.editTextChanged.connect(self._changed)
+        c.editTextChanged.connect(self._changed)
+        self.map_table.setCellWidget(r, 0, n)
+        self.map_table.setCellWidget(r, 1, c)
+
+    def _add_map_clicked(self):
+        if self._row < 0:
+            return
+        self._add_map_row()
+        self._changed()
+
+    def _remove_map_clicked(self):
+        if remove_selected_row(self.map_table):
+            self._changed()
+
+    def _move_map(self, delta):
+        r = self.map_table.currentRow()
+        r2 = r + delta
+        if r < 0 or not 0 <= r2 < self.map_table.rowCount():
+            return
+        maps = self._collect()["mappings"]
+        maps[r], maps[r2] = maps[r2], maps[r]
+        self._loading = True  # rebuilding rows must not trigger commits
+        self.map_table.setRowCount(0)
+        for name, col in maps:
+            self._add_map_row(name, col)
+        self._loading = False
+        self.map_table.setCurrentCell(r2, 0)
+        self._changed()
+
+    def _highlight_clashes(self):
+        others = set()
+        for i, e in enumerate(self._entries):
+            if i != self._row:
+                others |= {m[0] for m in e["mappings"] if m[0]}
+        for r in range(self.map_table.rowCount()):
+            combo = self.map_table.cellWidget(r, 0)
+            bad = combo.currentText().strip() in others
+            combo.setStyleSheet("color: #c0392b;" if bad else "")
+            combo.setToolTip("Another sensor file already uses this name." if bad else "")
+
+    # ---- import / export / validation -------------------------------------------
+    def names(self) -> list[str]:
+        seen, out = set(), []
+        for e in self._entries:
+            for name, _ in e["mappings"]:
+                if name and name not in seen:
+                    seen.add(name)
+                    out.append(name)
+        return out
+
+    def to_list(self) -> list[dict]:
+        out = []
+        for e in self._entries:
+            d = {"file": e["file"]}
+            if e["ts_mode"] == "split":
+                d["timestamp"] = FlowList([e["ts"][0], e["ts"][1]])
+            else:
+                d["timestamp"] = e["ts"][0]
+            if e["ts_format"]:
+                d["timestamp_format"] = Quoted(e["ts_format"])
+            for name, col in e["mappings"]:
+                if name and col:
+                    d[name] = col
+            if e["corr"] == "shift" and e["shift"]:
+                d["time_shift"] = Quoted(e["shift"])
+            elif e["corr"] == "start":
+                d["start_time"] = Quoted(e["start"])
+            if e["window"] is not None:
+                d["interpolation_window"] = int(e["window"])
+            out.append(d)
+        return out
+
+    def from_list(self, data, warnings: list[str]):
+        self._entries = []
+        self._row = -1
+        self.list.clear()
+        for i, item in enumerate(data or [], 1):
+            if not isinstance(item, dict):
+                warnings.append(f"Sensor entry {i} skipped: it must be a mapping.")
+                continue
+            e = self._new_entry()
+            e["file"] = str(item.get("file", "") or "")
+            ts = item.get("timestamp", "")
+            if isinstance(ts, list):
+                e["ts_mode"] = "split"
+                e["ts"] = [str(ts[0]) if len(ts) > 0 else "", str(ts[1]) if len(ts) > 1 else ""]
+            else:
+                e["ts"] = [str(ts or ""), ""]
+            e["ts_format"] = str(item.get("timestamp_format", "") or "")
+            if "time_shift" in item:
+                e["corr"] = "shift"
+                e["shift"] = str(item["time_shift"])
+                if "start_time" in item:
+                    warnings.append(f"Sensor entry {i}: both time_shift and start_time were set; start_time was ignored.")
+            elif "start_time" in item:
+                q = to_qdt(item["start_time"])
+                if q is None:
+                    warnings.append(f"Sensor entry {i}: start_time could not be read and was dropped.")
+                else:
+                    e["corr"] = "start"
+                    e["start"] = from_qdt(q)
+            if item.get("interpolation_window") is not None:
+                try:
+                    e["window"] = int(item["interpolation_window"])
+                except (TypeError, ValueError):
+                    warnings.append(f"Sensor entry {i}: interpolation_window is not an integer and was dropped.")
+            e["mappings"] = [[str(k), str(v)] for k, v in item.items() if k not in SENSOR_RESERVED]
+            self._entries.append(e)
+            self.list.addItem(self._label(e))
+        if self._entries:
+            self.list.setCurrentRow(0)
+        else:
+            self._populate(None)
+
+    def validate(self):
+        errors, warnings = [], []
+        owners: dict[str, list[str]] = {}
+        for i, e in enumerate(self._entries, 1):
+            tag = f"Sensor {i} ({Path(e['file']).name or 'no file'})"
+            if not e["file"]:
+                errors.append(f"{tag}: choose the CSV file.")
+            if not e["ts"][0].strip():
+                errors.append(f"{tag}: choose the timestamp column.")
+            if e["ts_mode"] == "split" and not e["ts"][1].strip():
+                errors.append(f"{tag}: choose the time column (or switch to a single timestamp column).")
+            if e["corr"] == "shift" and not SHIFT_RE_PY.match(e["shift"]):
+                errors.append(f"{tag}: time_shift must look like -01:30:00 (signed HH:MM:SS).")
+            if not [m for m in e["mappings"] if m[0]]:
+                warnings.append(f"{tag}: no columns are mapped.")
+            for name, col in e["mappings"]:
+                if not name and not col:
+                    continue
+                if not name or not col:
+                    errors.append(f"{tag}: every row needs both a name and a CSV column.")
+                    continue
+                if not NAME_RE.match(name):
+                    errors.append(f"{tag}: name '{name}' may only contain letters, digits and underscores.")
+                elif name in SENSOR_RESERVED:
+                    errors.append(f"{tag}: '{name}' is a reserved key and cannot be used as a sensor name.")
+                owners.setdefault(name, []).append(tag)
+        for name, tags in owners.items():
+            if len(tags) > 1:
+                errors.append(f"Name '{name}' is mapped more than once: {', '.join(tags)}.")
+        return errors, warnings

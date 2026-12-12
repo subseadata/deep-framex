@@ -1,0 +1,344 @@
+
+"""Editor tab for frame-sampling rules, time periods, and sensor constraints."""
+
+import copy
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .helpers import (
+    button,
+    hint,
+    arrow_buttons,
+    number_spin,
+    make_table,
+    from_qdt,
+    to_qdt,
+    utc_edit,
+    now_utc_iso,
+    remove_selected_row,
+    OptionalNumber,
+    refill_combo,
+    Quoted,
+    NoScrollComboBox
+)
+
+def clean_num(x):
+    return int(x) if isinstance(x, float) and x.is_integer() else x
+
+# --------------------------------------------------------------------------
+# Rules tab
+# --------------------------------------------------------------------------
+class RulesTab(QWidget):
+    def __init__(self, names_provider):
+        super().__init__()
+        self._names = names_provider
+        self._rules: list[dict] = []
+        self._row = -1
+        self._loading = False
+
+        # ---- left: list of rules
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self._on_row)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.addWidget(QLabel("<b>Rules</b>"))
+        ll.addWidget(self.list, 1)
+        btns = QHBoxLayout()
+        btns.addWidget(button("+ Add", self.add_rule, "Add a rule"))
+        btns.addWidget(button("Duplicate", self.duplicate_rule))
+        btns.addWidget(button("Delete", self.delete_rule))
+        btns.addStretch(1)
+        for b in arrow_buttons(lambda: self.move(-1), lambda: self.move(1)):
+            btns.addWidget(b)
+        ll.addLayout(btns)
+
+        # ---- right: editor
+        self.editor = QWidget()
+        el = QVBoxLayout(self.editor)
+        el.addWidget(
+            hint(
+                "Inside one rule, the periods and all constraints must hold at the same "
+                "time (AND). Different rules are combined (OR): each one adds its own "
+                "frames and duplicates are removed."
+            )
+        )
+        form = QFormLayout()
+        self.interval = number_spin(3, 0.001, 86400.0, " s", 10.0)
+        self.interval.valueChanged.connect(self._changed)
+        form.addRow("Frame interval (interval_s):", self.interval)
+        el.addLayout(form)
+
+        pg = QGroupBox("Periods (optional, UTC)")
+        pl = QVBoxLayout(pg)
+        self.periods = make_table(["start", "end"])
+        pl.addWidget(self.periods)
+        pb = QHBoxLayout()
+        pb.addWidget(button("+ Add period", self._add_period_clicked))
+        pb.addWidget(button("Remove", self._remove_period_clicked))
+        pb.addStretch(1)
+        pl.addLayout(pb)
+        pl.addWidget(hint("No period = the rule applies to the whole session."))
+        el.addWidget(pg)
+
+        cg = QGroupBox("Constraints (optional)")
+        cl = QVBoxLayout(cg)
+        self.constraints = make_table(["column", "min", "max"])
+        cl.addWidget(self.constraints)
+        cb = QHBoxLayout()
+        cb.addWidget(button("+ Add constraint", self._add_constraint_clicked))
+        cb.addWidget(button("Remove", self._remove_constraint_clicked))
+        cb.addStretch(1)
+        cl.addLayout(cb)
+        cl.addWidget(
+            hint(
+                "Columns are the names defined on the Sensors tab. Tick min and/or max "
+                "to activate a bound (frames are kept where min ≤ value ≤ max)."
+            )
+        )
+        el.addWidget(cg)
+        el.addStretch(1)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(left)
+        split.addWidget(self.editor)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 3)
+        lay = QVBoxLayout(self)
+        lay.addWidget(split)
+        self._populate(None)
+
+    # ---- model <-> list ------------------------------------------------
+    @staticmethod
+    def _new_rule():
+        return {"interval_s": 10.0, "periods": [], "constraints": []}
+
+    @staticmethod
+    def _summary(rule, i):
+        txt = f"Rule {i + 1}: every {rule['interval_s']:g} s"
+        if rule["periods"]:
+            txt += f" · {len(rule['periods'])} period(s)"
+        if rule["constraints"]:
+            txt += f" · {len(rule['constraints'])} constraint(s)"
+        return txt
+
+    def _refresh_items(self):
+        for i, r in enumerate(self._rules):
+            self.list.item(i).setText(self._summary(r, i))
+
+    def add_rule(self):
+        self._rules.append(self._new_rule())
+        self.list.addItem(self._summary(self._rules[-1], len(self._rules) - 1))
+        self.list.setCurrentRow(len(self._rules) - 1)
+
+    def duplicate_rule(self):
+        r = self.list.currentRow()
+        if r < 0:
+            return
+        self._rules.insert(r + 1, copy.deepcopy(self._rules[r]))
+        self.list.insertItem(r + 1, "")
+        self._refresh_items()
+        self.list.setCurrentRow(r + 1)
+
+    def delete_rule(self):
+        r = self.list.currentRow()
+        if r < 0:
+            return
+        del self._rules[r]
+        self.list.takeItem(r)
+        self._refresh_items()
+
+    def move(self, delta):
+        r = self.list.currentRow()
+        r2 = r + delta
+        if r < 0 or not 0 <= r2 < len(self._rules):
+            return
+        self._rules[r], self._rules[r2] = self._rules[r2], self._rules[r]
+        self._refresh_items()
+        self.list.setCurrentRow(r2)
+
+    # ---- editor <-> model ----------------------------------------------
+    def _on_row(self, row):
+        self._row = row
+        self._populate(self._rules[row] if 0 <= row < len(self._rules) else None)
+
+    def _populate(self, rule):
+        self._loading = True
+        self.periods.setRowCount(0)
+        self.constraints.setRowCount(0)
+        if rule is None:
+            self.editor.setEnabled(False)
+        else:
+            self.editor.setEnabled(True)
+            self.interval.setValue(rule["interval_s"])
+            for p in rule["periods"]:
+                self._add_period_row(p["start"], p["end"])
+            for c in rule["constraints"]:
+                self._add_constraint_row(c["column"], c["min"], c["max"])
+        self._loading = False
+
+    def _collect(self) -> dict:
+        periods = []
+        for r in range(self.periods.rowCount()):
+            s = self.periods.cellWidget(r, 0)
+            e = self.periods.cellWidget(r, 1)
+            periods.append({"start": from_qdt(s.dateTime()), "end": from_qdt(e.dateTime())})
+        constraints = []
+        for r in range(self.constraints.rowCount()):
+            constraints.append(
+                {
+                    "column": self.constraints.cellWidget(r, 0).currentText(),
+                    "min": self.constraints.cellWidget(r, 1).value(),
+                    "max": self.constraints.cellWidget(r, 2).value(),
+                }
+            )
+        return {"interval_s": self.interval.value(), "periods": periods, "constraints": constraints}
+
+    def _changed(self, *_):
+        if self._loading or not 0 <= self._row < len(self._rules):
+            return
+        self._rules[self._row] = self._collect()
+        self.list.item(self._row).setText(self._summary(self._rules[self._row], self._row))
+
+    # ---- periods ---------------------------------------------------------
+    def _add_period_row(self, start=None, end=None):
+        r = self.periods.rowCount()
+        self.periods.insertRow(r)
+        for col, iso in ((0, start or now_utc_iso()), (1, end or now_utc_iso(3600))):
+            w = utc_edit(iso)
+            w.dateTimeChanged.connect(self._changed)
+            self.periods.setCellWidget(r, col, w)
+
+    def _add_period_clicked(self):
+        if self._row < 0:
+            return
+        self._add_period_row()
+        self._changed()
+
+    def _remove_period_clicked(self):
+        if remove_selected_row(self.periods):
+            self._changed()
+
+    # ---- constraints -----------------------------------------------------
+    def _add_constraint_row(self, column="", mn=None, mx=None):
+        r = self.constraints.rowCount()
+        self.constraints.insertRow(r)
+        combo = NoScrollComboBox()
+        names = list(self._names())
+        if column and column not in names:
+            names.append(column)
+        combo.addItems(names)
+        if column:
+            combo.setCurrentText(column)
+        combo.currentTextChanged.connect(self._changed)
+        self.constraints.setCellWidget(r, 0, combo)
+        for col, val in ((1, mn), (2, mx)):
+            w = OptionalNumber(number_spin(3, -1e9, 1e9))
+            w.set_value(val)
+            w.changed.connect(self._changed)
+            self.constraints.setCellWidget(r, col, w)
+
+    def _add_constraint_clicked(self):
+        if self._row < 0:
+            return
+        self._add_constraint_row()
+        self._changed()
+
+    def _remove_constraint_clicked(self):
+        if remove_selected_row(self.constraints):
+            self._changed()
+
+    def refresh_columns(self):
+        names = list(self._names())
+        for r in range(self.constraints.rowCount()):
+            refill_combo(self.constraints.cellWidget(r, 0), names)
+
+    # ---- import / export / validation -------------------------------------
+    def to_list(self) -> list[dict]:
+        out = []
+        for r in self._rules:
+            d = {"interval_s": float(r["interval_s"])}
+            if r["periods"]:
+                d["periods"] = [{"start": Quoted(p["start"]), "end": Quoted(p["end"])} for p in r["periods"]]
+            if r["constraints"]:
+                cons = []
+                for c in r["constraints"]:
+                    item = {"column": c["column"]}
+                    if c["min"] is not None:
+                        item["min"] = clean_num(c["min"])
+                    if c["max"] is not None:
+                        item["max"] = clean_num(c["max"])
+                    cons.append(item)
+                d["constraints"] = cons
+            out.append(d)
+        return out
+
+    def from_list(self, data, warnings: list[str]):
+        self._rules = []
+        self._row = -1
+        self.list.clear()
+        for i, item in enumerate(data or [], 1):
+            if not isinstance(item, dict) or "interval_s" not in item:
+                warnings.append(f"Rule {i} skipped: it must be a mapping with 'interval_s'.")
+                continue
+            rule = self._new_rule()
+            try:
+                rule["interval_s"] = float(item["interval_s"])
+            except (TypeError, ValueError):
+                warnings.append(f"Rule {i} skipped: interval_s is not a number.")
+                continue
+            for p in item.get("periods") or []:
+                s = to_qdt(p.get("start", "")) if isinstance(p, dict) else None
+                e = to_qdt(p.get("end", "")) if isinstance(p, dict) else None
+                if s is None or e is None:
+                    warnings.append(f"Rule {i}: a period with an unreadable start/end was skipped.")
+                    continue
+                rule["periods"].append({"start": from_qdt(s), "end": from_qdt(e)})
+            for c in item.get("constraints") or []:
+                if not isinstance(c, dict) or "column" not in c:
+                    warnings.append(f"Rule {i}: a constraint without 'column' was skipped.")
+                    continue
+                rule["constraints"].append(
+                    {
+                        "column": str(c["column"]),
+                        "min": float(c["min"]) if c.get("min") is not None else None,
+                        "max": float(c["max"]) if c.get("max") is not None else None,
+                    }
+                )
+            self._rules.append(rule)
+            self.list.addItem(self._summary(rule, len(self._rules) - 1))
+        if self._rules:
+            self.list.setCurrentRow(0)
+        else:
+            self._populate(None)
+
+    def validate(self, names):
+        errors, warnings = [], []
+        if not self._rules:
+            errors.append("Rules: add at least one rule (the 'rules' section is required).")
+        for i, r in enumerate(self._rules, 1):
+            for j, p in enumerate(r["periods"], 1):
+                s, e = to_qdt(p["start"]), to_qdt(p["end"])
+                if s and e and e.toMSecsSinceEpoch() <= s.toMSecsSinceEpoch():
+                    errors.append(f"Rule {i}, period {j}: end must be after start.")
+            for j, c in enumerate(r["constraints"], 1):
+                if not c["column"]:
+                    errors.append(f"Rule {i}, constraint {j}: choose a column.")
+                elif c["column"] not in names:
+                    warnings.append(
+                        f"Rule {i}, constraint {j}: column '{c['column']}' is not defined on the Sensors tab."
+                    )
+                if c["min"] is None and c["max"] is None:
+                    errors.append(f"Rule {i}, constraint {j}: set min and/or max.")
+                elif c["min"] is not None and c["max"] is not None and c["min"] > c["max"]:
+                    errors.append(f"Rule {i}, constraint {j}: min is greater than max.")
+        return errors, warnings
