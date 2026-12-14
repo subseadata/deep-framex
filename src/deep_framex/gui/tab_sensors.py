@@ -47,7 +47,6 @@ from .helpers import (
     OptionalNumber,
     Quoted,
     editable_combo,
-    set_items,
     FlowList
 )
 
