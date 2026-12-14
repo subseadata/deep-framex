@@ -67,7 +67,6 @@ from .helpers import (
     remove_selected_row,
     OptionalNumber,
     refill_combo,
-    clean_num,
     Quoted,
     editable_combo
 )
