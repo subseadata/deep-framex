@@ -73,6 +73,11 @@ from .helpers import (
 
 from .tab_metadata import FILENAME_BUILTINS
 
+# Extensions the frame writer can save.  The dropdown offers the first two;
+# the long spellings are added only when a loaded spec already uses them.
+OUTPUT_EXTENSIONS = (".jpg", ".tif", ".jpeg", ".tiff")
+_DEFAULT_STEM = "{utc}_{video_stem}"
+
 
 # --------------------------------------------------------------------------
 # Settings tab
@@ -86,7 +91,7 @@ class SettingsTab(QWidget):
         og = QGroupBox("Output")
         ol = QFormLayout(og)
         self.template = QLineEdit()
-        self.template.setPlaceholderText("{utc}_{video_stem}.jpg  (default)")
+        self.template.setPlaceholderText(_DEFAULT_STEM + "  (default)")
         self.insert_var = QComboBox()
         self.insert_var.setToolTip("Insert a variable at the cursor position")
         self.insert_var.activated.connect(self._insert_variable)
@@ -94,13 +99,21 @@ class SettingsTab(QWidget):
         trow.addWidget(self.template, 1)
         trow.addWidget(self.insert_var)
         ol.addRow("filename_template:", trow)
+        self.ext = QComboBox()
+        self.ext.addItems(OUTPUT_EXTENSIONS[:2])
+        self.ext.setToolTip("Image format of the extracted frames: JPEG or TIFF")
+        erow = QHBoxLayout()
+        erow.addWidget(self.ext)
+        erow.addStretch(1)
+        ol.addRow("file extension:", erow)
         self.template_warn = QLabel("")
         self.template_warn.setWordWrap(True)
         self.template_warn.setStyleSheet("color: #c0392b;")
         ol.addRow(self.template_warn)
         ol.addRow(
             hint(
-                "Python format string. Always include {utc}: it guarantees unique filenames, "
+                "Python format string, without the extension (pick that from the dropdown). "
+                "Always include {utc}: it guarantees unique filenames, "
                 "otherwise frames can be silently overwritten."
             )
         )
@@ -182,7 +195,27 @@ class SettingsTab(QWidget):
             self.template.setFocus()
         self.insert_var.setCurrentIndex(0)
 
+    def _set_ext(self, ext: str):
+        """Select ext in the dropdown, adding it if it is a long spelling (.jpeg/.tiff)."""
+        if self.ext.findText(ext) < 0:
+            self.ext.addItem(ext)
+        self.ext.setCurrentText(ext)
+
+    @staticmethod
+    def _split_ext(template: str) -> tuple[str, str | None]:
+        """Split a supported extension off the end of template, if there is one."""
+        for ext in OUTPUT_EXTENSIONS:
+            if template.lower().endswith(ext):
+                return template[: -len(ext)], ext
+        return template, None
+
     def _template_changed(self, text):
+        # An extension typed into the field moves into the dropdown.
+        stem, ext = self._split_ext(text)
+        if ext is not None:
+            self._set_ext(ext)
+            self.template.setText(stem)  # re-enters this handler with the stem
+            return
         self.template_warn.setText(
             "⚠ The template does not contain {utc}; frames may overwrite each other."
             if text.strip() and "{utc}" not in text
@@ -202,8 +235,10 @@ class SettingsTab(QWidget):
     # ---- import / export / validation --------------------------------------------
     def to_dict(self) -> dict:
         d = {}
-        if self.template.text().strip():
-            d["filename_template"] = Quoted(self.template.text().strip())
+        stem = self.template.text().strip()
+        ext = self.ext.currentText()
+        if stem or ext != ".jpg":
+            d["filename_template"] = Quoted((stem or _DEFAULT_STEM) + ext)
         if self.offset.value() is not None:
             d["initial_offset_s"] = float(self.offset.value())
         if self.window.value() is not None:
@@ -228,7 +263,9 @@ class SettingsTab(QWidget):
                 warnings.append(f"'{key}' is not a valid number and was ignored.")
                 return None
 
-        self.template.setText(str(data.get("filename_template", "") or ""))
+        stem, ext = self._split_ext(str(data.get("filename_template", "") or ""))
+        self._set_ext(ext or ".jpg")
+        self.template.setText(stem)
         self.offset.set_value(num("initial_offset_s", float))
         self.window.set_value(num("interpolation_window", int))
         self.workers.blockSignals(True)

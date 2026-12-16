@@ -30,8 +30,10 @@ Examples:
     {cruise_id}_{video_stem}_{utc}.jpg      — cruise + source video
     frame_{utc}_{offset_s:.1f}s.jpg         — offset with one decimal place
 
-The file extension is taken from the template string.  If no template is
-supplied the default pattern is used:
+The file extension is taken from the rendered filename.  If it does not end
+in a supported extension (.jpg, .jpeg, .tif, .tiff), ".jpg" is appended, so
+"{utc}_{depth}" (which renders e.g. "..._371.2") becomes "..._371.2.jpg".
+If no template is supplied the default pattern is used:
 
     {utc}_{video_stem}.jpg
 
@@ -65,6 +67,9 @@ from ..metadata.apply_metadata import _build_exif, _build_iptc, _build_xmp
 from ..models.core import ExtractedFrame, FrameMetadata
 
 _DEFAULT_TEMPLATE = "{utc}_{video_stem}.jpg"
+
+# Output extensions write_frame knows how to save; anything else gets ".jpg" appended.
+_SUPPORTED_SUFFIXES = (".jpg", ".jpeg", ".tif", ".tiff")
 
 # Fixed keys always available in the template context, regardless of sensor data.
 _BUILTIN_KEYS = {"utc", "video_stem", "offset_s", "index", "index1"}
@@ -263,7 +268,8 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
         index:    zero-based frame number within the video.
 
     Returns:
-        Rendered filename string including extension.
+        Rendered filename string including extension.  ".jpg" is appended
+        when the rendered name does not end in a supported extension.
     """
     meta = frame.metadata
     context: dict = {}
@@ -278,7 +284,7 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
     effective = template if template is not None else _DEFAULT_TEMPLATE
 
     try:
-        return effective.format_map(context)
+        filename = effective.format_map(context)
     except (KeyError, ValueError, IndexError):
         if template is not None:
             print(
@@ -286,7 +292,11 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
                 f"{meta.utc_timestamp.isoformat()}; using default.",
                 file=sys.stderr,
             )
-        return _DEFAULT_TEMPLATE.format_map(context)
+        filename = _DEFAULT_TEMPLATE.format_map(context)
+
+    if not filename.lower().endswith(_SUPPORTED_SUFFIXES):
+        filename += ".jpg"
+    return filename
 
 
 def _inject_jpeg_segments(jpeg_bytes: bytes, iptc_bytes: bytes, xmp_bytes: bytes) -> bytes:
