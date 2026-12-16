@@ -4,7 +4,7 @@ deep-framex GUI
 A small PySide6 GUI to build (and load) the extraction_spec.yaml used by
 deep-framex.
 
-Tabs:  Rules | Sensors | Metadata | StartTime| Settings
+Tabs:  Rules | Sensors | Metadata | Start Times | Settings
 
     uv run deep-framex                 # no arguments opens the GUI
     uv run deep-framex-gui [spec.yaml] # same, optionally loading a spec
@@ -55,7 +55,6 @@ HANDLED_TOP_LEVEL = {
     "sensors",
     "metadata",
     "video_start_times",
-    "video_times_from_filename",
     "filename_template",
     "initial_offset_s",
     "interpolation_window",
@@ -246,14 +245,28 @@ class MainWindow(QMainWindow):
         self.rules.refresh_columns()
         self.settings.set_variable_choices(self.available_names(), self.metadata.keys())
 
+    def _unused_mappings_warning(self) -> str | None:
+        """A spec's top-level mappings block only takes effect with --data, which
+        the GUI never passes, so without a Sensors entry it reads no sensor data."""
+        if "mappings" in self._extra and not self.sensors.to_list():
+            return (
+                "This spec has a 'mappings' block, which only applies with the "
+                "command line's --data option. Runs from the GUI will read no sensor "
+                "data, and constraints on those columns will fail. Add the CSV on "
+                "the Sensors tab instead."
+            )
+        return None
+
     def _update_title(self):
         self.setWindowTitle(f"deep-framex — {self._path or 'untitled'}")
 
     # ---- build / apply -------------------------------------------------------------
-    def build_spec(self) -> dict:
+    def build_spec(self, for_run: bool = False) -> dict:
+        """The spec as edited.  for_run makes sensor CSV paths absolute: the run
+        starts in the GUI's launch directory, not the spec's folder."""
         spec = {"rules": self.rules.to_list()}
         spec.update(copy.deepcopy(self._extra))
-        sensors = self.sensors.to_list()
+        sensors = self.sensors.to_list(absolute_paths=for_run)
         if sensors:
             spec["sensors"] = sensors
         meta = self.metadata.to_dict()
@@ -272,7 +285,10 @@ class MainWindow(QMainWindow):
         self.rules.from_list(data.get("rules"), warnings)
         self.metadata.from_dict(data.get("metadata"), warnings)
         self.settings.from_dict(data, warnings)
-        self.startimes.from_dict(data, warnings)
+        for key in self.startimes.from_dict(data, warnings):
+            self._extra[key] = data[key]  # malformed; kept verbatim
+        if w := self._unused_mappings_warning():
+            warnings.append(w)
 
         self._refresh_dependents()
         self._update_title()
@@ -395,6 +411,8 @@ class MainWindow(QMainWindow):
 
         self._refresh_dependents()
         errors, warnings = self.validate_all()
+        if w := self._unused_mappings_warning():
+            warnings.append(w)
         if errors:
             QMessageBox.critical(
                 self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
@@ -413,7 +431,7 @@ class MainWindow(QMainWindow):
 
         spec_path = None
         try:
-            spec_text = dump_spec(self.build_spec())
+            spec_text = dump_spec(self.build_spec(for_run=True))
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",

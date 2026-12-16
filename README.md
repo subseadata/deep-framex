@@ -49,7 +49,7 @@ The GUI needs a display. Over SSH, or anywhere else without one, `deep-framex` e
 | Rules | Sampling rules: a frame interval, plus optional UTC periods and sensor constraints. The list on the left adds, duplicates, deletes and reorders rules. Constraint columns are picked from the names defined on the Sensors tab. | `rules` |
 | Sensors | One entry per sensor CSV. Choose a file to preview its first rows, then pick the timestamp column (or separate date and time columns) and its format, map CSV columns to names, and set this logger's clock correction and interpolation window. | `sensors` |
 | Metadata | Key/value pairs embedded in every frame. **Add common field** offers the standard iFDO, IPTC, EXIF and XMP keys, and the **Written to** column shows where each key ends up. | `metadata` |
-| Start Times | How each video's UTC start time is found: from its `creation_time` tag (the default) or parsed from its filename. The table shows the start time found for every video in the source. **Edit manual video start times** sets a time for individual files. | `video_times_from_filename`, `video_start_times` |
+| Start Times | The UTC start time of every video in the source, read from its `creation_time` tag. **Edit manual video start times** sets a time for files whose tag is missing or wrong. | `video_start_times` |
 | Settings | Filename template (a dropdown inserts variables), image format (JPEG or TIFF), sampling offset, default interpolation window, streaming output, worker count and XMP namespace. | `filename_template`, `initial_offset_s`, `interpolation_window`, `stream_output`, `max_workers`, `xmp_namespace_uri`, `xmp_namespace_prefix` |
 
 Every option is explained under [Extraction spec](#extraction-spec) below.
@@ -57,7 +57,7 @@ Every option is explained under [Extraction spec](#extraction-spec) below.
 ### A typical run
 
 1. Choose the videos with **Videos** or **Folder**.
-2. On **Start Times**, check that every video has a start time. If a video's `creation_time` tag is missing or wrong, parse the time from the filename or enter it by hand.
+2. On **Start Times**, check that every video has a start time. If a video's `creation_time` tag is missing or wrong, enter its start time by hand.
 3. On **Sensors**, add each sensor CSV and map the columns you need. Skip this tab if you have no sensor data.
 4. On **Rules**, set the frame interval and any periods or constraints.
 5. Add project metadata on **Metadata** and set the filename template on **Settings**.
@@ -70,8 +70,8 @@ Run checks the spec first. Errors must be fixed before it will start; warnings l
 ### Good to know
 
 - **You don't need to save before running.** Run writes the current spec to a temporary file and passes it to the command-line tool, so your saved spec is not touched.
-- **Some spec keys can't be edited in the GUI.** `mappings`, `sensor_time_shift` and `sensor_start_time` are kept as they are when you load and save a spec, and the status bar names them after loading. The GUI has no `--data` field, so a single-file spec (a `mappings` block meant for `--data`) won't get its sensor data when run from the GUI. Add the CSV as an entry on the Sensors tab instead. The `sensors` form replaces `mappings` + `--data`.
-- **Relative paths are resolved from the folder you launched `deep-framex` from, not the folder the spec is in.** This applies to sensor CSVs and the output folder. Use absolute paths (the **Browse…** buttons fill them in), or launch the GUI from the spec's folder.
+- **Some spec keys can't be edited in the GUI.** `mappings`, `sensor_time_shift` and `sensor_start_time` are kept as they are when you load and save a spec, and the status bar names them after loading. A `mappings` block only takes effect with the command line's `--data` option, which the GUI doesn't have, so the GUI warns when a spec has one and no Sensors entry. To run that spec from the GUI, add the CSV on the Sensors tab; when a Sensors entry exists, `mappings` is ignored.
+- **Relative sensor CSV paths are looked up from the folder you launched `deep-framex` from, then from the spec's folder.** The Sensors tab preview and Run use the same lookup, so a run reads the file you previewed. The saved spec keeps the paths as you typed them; on the command line, a relative path is resolved only from the current folder. A relative **Output folder** is resolved from the launch folder.
 
 ## Command-line use
 
@@ -309,7 +309,6 @@ Timestamps with no timezone marker are assumed to be UTC, and the tool warns onc
 | `xmp_namespace_uri` | `https://deep-framex.org/xmp/v1/` | URI for the custom XMP namespace |
 | `xmp_namespace_prefix` | `dfx` | Prefix for the custom XMP namespace |
 | `video_start_times` | — | Map of video filename → ISO 8601 UTC start time, for footage whose `creation_time` tag is missing or wrong |
-| `video_times_from_filename` | — | Parse every video's start time from its filename — see **Reading video start times from filenames** |
 | `sensor_time_shift` | — | Signed `"HH:MM:SS"` added to every sensor timestamp, for a sensor clock that ran ahead or behind |
 | `sensor_start_time` | — | ISO 8601 UTC time to place the earliest sensor reading at; all readings shift by the same amount |
 | `sensors` | — | One entry per sensor CSV, each with its own file, timestamp column, mappings, clock correction, and interpolation window — see **Several sensor files** |
@@ -330,43 +329,6 @@ video_start_times:
 ```
 
 A listed file is clocked from this block instead of its tag; unlisted files are probed as usual.
-
-### Reading video start times from filenames
-
-If your filenames carry the recording time, `video_times_from_filename` parses it from every video instead. `format` is a strptime format for the timestamp text, and `mode` says how to find that text in the filename:
-
-```yaml
-# separator: split on a character and take one part (counted from 1)
-# dive_1_20251115T102530123456_FullHD.mp4 → 2025-11-15T10:25:30.123456
-video_times_from_filename:
-  mode: "separator"
-  format: "%Y%m%dT%H%M%S%f"
-  separator: "_"
-  group_number: 3
-```
-
-```yaml
-# range: take characters start_char to end_char (counted from 1, inclusive)
-# dive01_2025.11.15_10.25.30-FullHD.mp4 → 2025-11-15T10:25:30
-video_times_from_filename:
-  mode: "range"
-  format: "%Y.%m.%d_%H.%M.%S"
-  start_char: 8
-  end_char: 26
-```
-
-```yaml
-# regex: take the first capture group of the first match
-# dive1_20251115T102530-FullHD.mp4 → 2025-11-15T10:25:30
-video_times_from_filename:
-  mode: "regex"
-  format: "%Y%m%dT%H%M%S"
-  regex: "_(.*?)-"
-```
-
-An optional `offset`, a signed and quoted `"HH:MM:SS"`, is added to every parsed time. Use it when filenames are in local time rather than UTC (`offset: "-10:00:00"` for a clock 10 hours ahead of UTC).
-
-When this block is present, every video's `creation_time` tag is ignored. `video_start_times` can be used alongside it and wins for the files it lists. The GUI's **Start Times** tab shows the parsed time for every video as you edit these settings, which is the quickest way to get a pattern right.
 
 ### Aligning sensor time to video time
 

@@ -510,10 +510,22 @@ class SensorsTab(QWidget):
                     out.append(name)
         return out
 
-    def to_list(self) -> list[dict]:
+    def to_list(self, absolute_paths: bool = False) -> list[dict]:
+        """Sensor entries as spec dicts.
+
+        absolute_paths resolves each file the way the CSV preview does (as
+        typed, then against the loaded spec's folder), so a run reads the same
+        file the user previewed whatever directory it starts in.  Saving keeps
+        the paths as typed so the spec stays portable.
+        """
         out = []
         for e in self._entries:
-            d = {"file": e["file"]}
+            file = e["file"]
+            if absolute_paths:
+                resolved = self._resolve(file)
+                if resolved:
+                    file = str(Path(resolved).resolve())
+            d = {"file": file}
             if e["ts_mode"] == "split":
                 d["timestamp"] = FlowList([e["ts"][0], e["ts"][1]])
             else:
@@ -581,6 +593,8 @@ class SensorsTab(QWidget):
             tag = f"Sensor {i} ({Path(e['file']).name or 'no file'})"
             if not e["file"]:
                 errors.append(f"{tag}: choose the CSV file.")
+            elif not self._resolve(e["file"]):
+                warnings.append(f"{tag}: the CSV file '{e['file']}' was not found.")
             if not e["ts"][0].strip():
                 errors.append(f"{tag}: choose the timestamp column.")
             if e["ts_mode"] == "split" and not e["ts"][1].strip():
