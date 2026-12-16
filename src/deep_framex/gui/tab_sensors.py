@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..models.core import DISTANCE_COLUMN
+
 from .helpers import (
     button,
     hint,
@@ -501,6 +503,14 @@ class SensorsTab(QWidget):
             combo.setToolTip("Another sensor file already uses this name." if bad else "")
 
     # ---- import / export / validation -------------------------------------------
+    def has_position(self) -> bool:
+        """True when one file maps both latitude and longitude: the library then
+        derives distance_along from it, which interval_m rules need."""
+        return any(
+            {"latitude", "longitude"} <= {name for name, col in e["mappings"] if name and col}
+            for e in self._entries
+        )
+
     def names(self) -> list[str]:
         seen, out = set(), []
         for e in self._entries:
@@ -613,6 +623,11 @@ class SensorsTab(QWidget):
                     errors.append(f"{tag}: name '{name}' may only contain letters, digits and underscores.")
                 elif name in SENSOR_RESERVED:
                     errors.append(f"{tag}: '{name}' is a reserved key and cannot be used as a sensor name.")
+                elif name == DISTANCE_COLUMN:
+                    errors.append(
+                        f"{tag}: '{DISTANCE_COLUMN}' is reserved: it is derived from latitude and "
+                        "longitude. Map your column under another name (e.g. 'nav_distance')."
+                    )
                 owners.setdefault(name, []).append(tag)
         for name, tags in owners.items():
             if len(tags) > 1:

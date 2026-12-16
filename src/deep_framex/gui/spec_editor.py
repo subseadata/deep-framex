@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
+from ..models.core import DISTANCE_COLUMN
+
 from .helpers import (
     button,
     dump_spec
@@ -239,6 +241,8 @@ class MainWindow(QMainWindow):
         m = self._extra.get("mappings")
         if isinstance(m, dict):
             names += [str(k) for k in m if k not in ("timestamp", "timestamp_format")]
+        if self.sensors.has_position():
+            names.append(DISTANCE_COLUMN)  # derived by the library from latitude + longitude
         return list(dict.fromkeys(names))
 
     def _refresh_dependents(self):
@@ -325,7 +329,7 @@ class MainWindow(QMainWindow):
         names = self.available_names()
         errors, warnings = [], []
         for e, w in (
-            self.rules.validate(names),
+            self.rules.validate(names, self.sensors.has_position()),
             self.sensors.validate(),
             self.metadata.validate(),
             self.settings.validate(),

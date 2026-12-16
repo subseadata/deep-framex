@@ -46,7 +46,7 @@ The GUI needs a display. Over SSH, or anywhere else without one, `deep-framex` e
 
 | Tab | What you set there | Spec keys |
 |---|---|---|
-| Rules | Sampling rules: a frame interval, plus optional UTC periods and sensor constraints. The list on the left adds, duplicates, deletes and reorders rules. Constraint columns are picked from the names defined on the Sensors tab. | `rules` |
+| Rules | Sampling rules: a frame interval in seconds of video (`interval_s`) or metres travelled (`interval_m`), plus optional UTC periods and sensor constraints. The list on the left adds, duplicates, deletes and reorders rules. Constraint columns are picked from the names defined on the Sensors tab, plus `distance_along` once a sensor file maps both latitude and longitude. | `rules` |
 | Sensors | One entry per sensor CSV. Choose a file to preview its first rows, then pick the timestamp column (or separate date and time columns) and its format, map CSV columns to names, and set this logger's clock correction and interpolation window. | `sensors` |
 | Metadata | Key/value pairs embedded in every frame. **Add common field** offers the standard iFDO, IPTC, EXIF and XMP keys, and the **Written to** column shows where each key ends up. | `metadata` |
 | Start Times | The UTC start time of every video in the source, read from its `creation_time` tag. **Edit manual video start times** sets a time for files whose tag is missing or wrong. | `video_start_times` |

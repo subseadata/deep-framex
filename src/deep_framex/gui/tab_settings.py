@@ -124,7 +124,7 @@ class SettingsTab(QWidget):
         sg = QGroupBox("Sampling")
         sl = QFormLayout(sg)
         self.offset = OptionalNumber(number_spin(3, 0.0, 1e6, " s", 5.0), "set")
-        self.offset.setToolTip("Shift the sampling grid from the start of the session")
+        self.offset.setToolTip("Shift the interval_s sampling grid from the start of the session; interval_m rules are not affected")
         sl.addRow("initial_offset_s:", self.offset)
         sl.addRow(
             hint(

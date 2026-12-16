@@ -32,6 +32,12 @@ from .helpers import (
     NoScrollComboBox
 )
 
+# Rule units: (spec key, interval suffix, label in the unit dropdown)
+UNITS = {
+    "s": ("interval_s", " s", "seconds of video (interval_s)"),
+    "m": ("interval_m", " m", "metres travelled (interval_m)"),
+}
+
 def clean_num(x):
     return int(x) if isinstance(x, float) and x.is_integer() else x
 
@@ -73,9 +79,23 @@ class RulesTab(QWidget):
             )
         )
         form = QFormLayout()
-        self.interval = number_spin(3, 0.001, 86400.0, " s", 10.0)
+        irow = QHBoxLayout()
+        self.interval = number_spin(3, 0.001, 1e6, " s", 10.0)
         self.interval.valueChanged.connect(self._changed)
-        form.addRow("Frame interval (interval_s):", self.interval)
+        irow.addWidget(self.interval)
+        self.unit = NoScrollComboBox()
+        for key, (_spec, _suffix, label) in UNITS.items():
+            self.unit.addItem(label, key)
+        self.unit.currentIndexChanged.connect(self._unit_changed)
+        irow.addWidget(self.unit, 1)
+        form.addRow("One frame every:", irow)
+        form.addRow(
+            hint(
+                "Metres sample by distance along the nav track, so frames stay evenly "
+                "spaced when the vehicle slows down or holds station. It needs a sensor "
+                "file that maps both latitude and longitude."
+            )
+        )
         el.addLayout(form)
 
         pg = QGroupBox("Periods (optional, UTC)")
@@ -120,11 +140,11 @@ class RulesTab(QWidget):
     # ---- model <-> list ------------------------------------------------
     @staticmethod
     def _new_rule():
-        return {"interval_s": 10.0, "periods": [], "constraints": []}
+        return {"unit": "s", "interval": 10.0, "periods": [], "constraints": []}
 
     @staticmethod
     def _summary(rule, i):
-        txt = f"Rule {i + 1}: every {rule['interval_s']:g} s"
+        txt = f"Rule {i + 1}: every {rule['interval']:g} {rule['unit']}"
         if rule["periods"]:
             txt += f" · {len(rule['periods'])} period(s)"
         if rule["constraints"]:
@@ -179,7 +199,9 @@ class RulesTab(QWidget):
             self.editor.setEnabled(False)
         else:
             self.editor.setEnabled(True)
-            self.interval.setValue(rule["interval_s"])
+            self.unit.setCurrentIndex(self.unit.findData(rule["unit"]))
+            self.interval.setSuffix(UNITS[rule["unit"]][1])
+            self.interval.setValue(rule["interval"])
             for p in rule["periods"]:
                 self._add_period_row(p["start"], p["end"])
             for c in rule["constraints"]:
@@ -201,7 +223,16 @@ class RulesTab(QWidget):
                     "max": self.constraints.cellWidget(r, 2).value(),
                 }
             )
-        return {"interval_s": self.interval.value(), "periods": periods, "constraints": constraints}
+        return {
+            "unit": self.unit.currentData(),
+            "interval": self.interval.value(),
+            "periods": periods,
+            "constraints": constraints,
+        }
+
+    def _unit_changed(self, *_):
+        self.interval.setSuffix(UNITS[self.unit.currentData()][1])
+        self._changed()
 
     def _changed(self, *_):
         if self._loading or not 0 <= self._row < len(self._rules):
@@ -266,7 +297,7 @@ class RulesTab(QWidget):
     def to_list(self) -> list[dict]:
         out = []
         for r in self._rules:
-            d = {"interval_s": float(r["interval_s"])}
+            d = {UNITS[r["unit"]][0]: float(r["interval"])}
             if r["periods"]:
                 d["periods"] = [{"start": Quoted(p["start"]), "end": Quoted(p["end"])} for p in r["periods"]]
             if r["constraints"]:
@@ -287,14 +318,19 @@ class RulesTab(QWidget):
         self._row = -1
         self.list.clear()
         for i, item in enumerate(data or [], 1):
-            if not isinstance(item, dict) or "interval_s" not in item:
-                warnings.append(f"Rule {i} skipped: it must be a mapping with 'interval_s'.")
+            keys = [k for k in ("interval_s", "interval_m") if isinstance(item, dict) and k in item]
+            if len(keys) != 1:
+                warnings.append(
+                    f"Rule {i} skipped: it must be a mapping with exactly one of "
+                    "'interval_s' or 'interval_m'."
+                )
                 continue
             rule = self._new_rule()
+            rule["unit"] = "m" if keys[0] == "interval_m" else "s"
             try:
-                rule["interval_s"] = float(item["interval_s"])
+                rule["interval"] = float(item[keys[0]])
             except (TypeError, ValueError):
-                warnings.append(f"Rule {i} skipped: interval_s is not a number.")
+                warnings.append(f"Rule {i} skipped: {keys[0]} is not a number.")
                 continue
             for p in item.get("periods") or []:
                 s = to_qdt(p.get("start", "")) if isinstance(p, dict) else None
@@ -321,11 +357,17 @@ class RulesTab(QWidget):
         else:
             self._populate(None)
 
-    def validate(self, names):
+    def validate(self, names, positioned: bool = True):
+        """positioned: some sensor file maps both latitude and longitude."""
         errors, warnings = [], []
         if not self._rules:
             errors.append("Rules: add at least one rule (the 'rules' section is required).")
         for i, r in enumerate(self._rules, 1):
+            if r["unit"] == "m" and not positioned:
+                errors.append(
+                    f"Rule {i}: sampling by metres needs a sensor file that maps both "
+                    "latitude and longitude (Sensors tab)."
+                )
             for j, p in enumerate(r["periods"], 1):
                 s, e = to_qdt(p["start"]), to_qdt(p["end"])
                 if s and e and e.toMSecsSinceEpoch() <= s.toMSecsSinceEpoch():
