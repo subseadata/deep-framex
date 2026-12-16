@@ -301,7 +301,7 @@ Timestamps with no timezone marker are assumed to be UTC, and the tool warns onc
 | Key | Default | Description |
 |---|---|---|
 | `metadata` | — | Arbitrary key/value pairs embedded in every frame (EXIF, IPTC, XMP, iFDO) |
-| `filename_template` | `{utc}_{video_stem}.jpg` | Output filename pattern — variables: `{utc}`, `{video_stem}`, `{offset_s}`, `{index}` / `{index1}` (zero- / one-based frame number within the video), any mapping key, any metadata key. End it in `.jpg` or `.tif`; with no extension, `.jpg` is added |
+| `filename_template` | `{utc}_{video_stem}.jpg` | Output filename pattern — variables: `{utc}`, `{video_stem}`, `{offset_s}`, `{index}` / `{index1}` (zero- / one-based frame number within the video), any mapping key, any metadata key. End it in `.jpg` or `.tif`; with no extension, `.jpg` is added. Other image extensions (`.png`, `.gif`, `.bmp`, `.webp`) stop the run with an error |
 | `initial_offset_s` | `0.0` | Shift the `interval_s` sampling grid this many seconds from session start; `interval_m` rules are not affected |
 | `interpolation_window` | `2` | Sensor rows to use on each side when interpolating values; each `sensors` entry may override it |
 | `stream_output` | `false` | Write each frame immediately instead of buffering per video |

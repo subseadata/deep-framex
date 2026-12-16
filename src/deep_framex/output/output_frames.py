@@ -33,6 +33,8 @@ Examples:
 The file extension is taken from the rendered filename.  If it does not end
 in a supported extension (.jpg, .jpeg, .tif, .tiff), ".jpg" is appended, so
 "{utc}_{depth}" (which renders e.g. "..._371.2") becomes "..._371.2.jpg".
+A template ending in an image format that cannot be written (.png, .gif,
+.bmp, .webp) is rejected by validate_filename_template instead.
 If no template is supplied the default pattern is used:
 
     {utc}_{video_stem}.jpg
@@ -70,6 +72,11 @@ _DEFAULT_TEMPLATE = "{utc}_{video_stem}.jpg"
 
 # Output extensions write_frame knows how to save; anything else gets ".jpg" appended.
 _SUPPORTED_SUFFIXES = (".jpg", ".jpeg", ".tif", ".tiff")
+
+# Image formats write_frame cannot save.  A template ending in one is rejected
+# up front rather than getting ".jpg" appended, which would quietly write
+# JPEG files named "....png.jpg".
+_UNSUPPORTED_IMAGE_SUFFIXES = (".png", ".gif", ".bmp", ".webp")
 
 # Fixed keys always available in the template context, regardless of sensor data.
 _BUILTIN_KEYS = {"utc", "video_stem", "offset_s", "index", "index1"}
@@ -220,7 +227,16 @@ def validate_filename_template(
                     identifying the bad key and suggesting the closest match.
         ValueError: if the template string is syntactically invalid as a
                     Python format string.
+        ValueError: if the template ends in an image extension that cannot
+                    be written, such as .png.
     """
+    if template.lower().endswith(_UNSUPPORTED_IMAGE_SUFFIXES):
+        ext = template[template.rfind("."):]
+        raise ValueError(
+            f"filename_template ends in '{ext}', which deep-framex cannot write. "
+            "End it in .jpg/.jpeg or .tif/.tiff, or leave the extension off for .jpg."
+        )
+
     all_keys = _BUILTIN_KEYS | set(sensor_keys) | set(metadata_keys)
     # Dummy values match the runtime types so numeric format specs
     # (e.g. {index:05d}, {depth:.1f}) validate the same way they render.

@@ -73,7 +73,11 @@ from .helpers import (
     spin_value,
 )
 
-from ..output.output_frames import _DEFAULT_TEMPLATE, _SUPPORTED_SUFFIXES
+from ..output.output_frames import (
+    _DEFAULT_TEMPLATE,
+    _SUPPORTED_SUFFIXES,
+    _UNSUPPORTED_IMAGE_SUFFIXES,
+)
 
 from .tab_metadata import FILENAME_BUILTINS
 
@@ -224,10 +228,20 @@ class SettingsTab(QWidget):
             self._set_ext(ext)
             self.template.setText(stem)  # re-enters this handler with the stem
             return
-        self.template_warn.setText(
-            "⚠ The template does not contain {utc}; frames may overwrite each other."
-            if text.strip() and "{utc}" not in text
-            else ""
+        if text.lower().endswith(_UNSUPPORTED_IMAGE_SUFFIXES):
+            warn = "⚠ " + self._unsupported_ext_message(text)
+        elif text.strip() and "{utc}" not in text:
+            warn = "⚠ The template does not contain {utc}; frames may overwrite each other."
+        else:
+            warn = ""
+        self.template_warn.setText(warn)
+
+    def _unsupported_ext_message(self, text: str) -> str:
+        ext = text[text.rfind("."):]
+        return (
+            f"'{ext}' files can't be written: frames would be {self.ext.currentText()} files "
+            f"named …{ext}{self.ext.currentText()}. Remove '{ext}' and pick the format "
+            "from the dropdown."
         )
 
     def _workers_changed(self, v):
@@ -272,6 +286,15 @@ class SettingsTab(QWidget):
                 return None
 
         stem, ext = self._split_ext(str(data.get("filename_template", "") or ""))
+        if ext is None and stem.lower().endswith(_UNSUPPORTED_IMAGE_SUFFIXES):
+            # Kept as-is, saving would write "{utc}.png.jpg": JPEG files with a
+            # misleading name.  Drop the extension and say so.
+            dropped = stem[stem.rfind("."):]
+            stem = stem[: stem.rfind(".")]
+            warnings.append(
+                f"filename_template ends in '{dropped}', which deep-framex cannot write; "
+                "it was removed and frames will be saved as .jpg (change it on the Settings tab)."
+            )
         self._set_ext(ext or ".jpg")
         self.template.setText(stem)
         self.offset.set_value(num("initial_offset_s", float))
@@ -301,6 +324,8 @@ class SettingsTab(QWidget):
         # Unknown variables and format errors are checked by the library's
         # validate_filename_template, in MainWindow.validate_all.
         tpl = self.template.text().strip()
+        if tpl.lower().endswith(_UNSUPPORTED_IMAGE_SUFFIXES):
+            warnings.append(f"filename_template: {self._unsupported_ext_message(tpl)}")
         if tpl and "{utc}" not in tpl:
             warnings.append("filename_template has no {utc}: frames may silently overwrite each other.")
         if self.workers.value() > 1 and not self.stream.isChecked():

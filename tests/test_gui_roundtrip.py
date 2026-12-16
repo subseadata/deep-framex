@@ -357,3 +357,20 @@ def test_manual_start_time_without_timezone_is_an_error(window):
     window.startimes.dialog.set_mappings({"a.mp4": "2025-11-15T10:00:00"})
     errors, _ = window.validate_all()
     assert any("no timezone" in e for e in errors)
+
+
+# --------------------------------------------------------------------------
+# Output extension
+# --------------------------------------------------------------------------
+def test_loaded_unsupported_extension_is_dropped_with_a_warning(window, dialogs):
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{utc}_{video_stem}.png"\n')
+    assert saved(window)["filename_template"] == "{utc}_{video_stem}.jpg"
+    assert any("'.png'" in text for _kind, text in dialogs)
+
+
+def test_typed_unsupported_extension_warns(window):
+    load(window, "rules:\n  - interval_s: 5\n")
+    window.settings.template.setText("{utc}.png")
+    assert "'.png'" in window.settings.template_warn.text()
+    _, warnings = window.validate_all()
+    assert any("'.png'" in w for w in warnings)
