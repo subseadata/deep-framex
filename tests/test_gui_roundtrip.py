@@ -236,3 +236,49 @@ def test_date_edits_show_and_return_utc_whatever_the_local_time_zone(app):
     assert edit.text() == "2024-01-15 10:00:00.000 UTC"
     edit.setDateTime(edit.dateTime().addSecs(60))  # a user edit
     assert utc_text(edit) == "2024-01-15T10:01:00Z"
+
+
+# --------------------------------------------------------------------------
+# Timestamp columns
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("timestamp", "expected"),
+    [
+        ("ts", "ts"),
+        ("[Date, Time]", ["Date", "Time"]),
+        ("[Date, Time, Zone]", ["Date", "Time", "Zone"]),
+        ("[ts]", "ts"),  # a one-item list means the same as the plain column
+    ],
+)
+def test_any_number_of_timestamp_columns_round_trips(window, dialogs, timestamp, expected):
+    load(
+        window,
+        f"""
+rules:
+  - interval_s: 5
+sensors:
+  - file: nav.csv
+    timestamp: {timestamp}
+    depth: z
+""",
+    )
+    assert saved(window)["sensors"][0]["timestamp"] == expected
+    errors, _warnings = window.validate_all()
+    assert errors == []
+
+
+def test_timestamp_columns_can_be_added_and_reordered(window):
+    load(window, "rules:\n  - interval_s: 5\nsensors:\n  - file: nav.csv\n    timestamp: Time\n")
+    tab = window.sensors
+    tab._add_ts_clicked()
+    tab.ts_table.cellWidget(1, 0).setEditText("Date")
+    tab.ts_table.setCurrentCell(1, 0)
+    tab._move_ts(-1)
+    assert saved(window)["sensors"][0]["timestamp"] == ["Date", "Time"]
+
+
+def test_an_empty_timestamp_row_is_an_error(window):
+    load(window, "rules:\n  - interval_s: 5\nsensors:\n  - file: nav.csv\n    timestamp: ts\n")
+    window.sensors._add_ts_clicked()
+    errors, _warnings = window.validate_all()
+    assert any("timestamp row" in e for e in errors)

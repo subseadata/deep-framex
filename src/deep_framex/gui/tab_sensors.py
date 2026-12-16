@@ -174,24 +174,25 @@ class SensorsTab(QWidget):
         # timestamp
         tg = QGroupBox("Timestamp")
         tl = QFormLayout(tg)
-        self.rb_single = QRadioButton("One column")
-        self.rb_split = QRadioButton("Date + time columns")
-        self.rb_single.setChecked(True)
-        grp = QButtonGroup(self)
-        grp.addButton(self.rb_single)
-        grp.addButton(self.rb_split)
-        row = QHBoxLayout()
-        row.addWidget(self.rb_single)
-        row.addWidget(self.rb_split)
-        row.addStretch(1)
-        tl.addRow("Layout:", row)
-        self.lbl_a = QLabel("Timestamp column:")
-        self.ts_a = editable_combo(placeholder="CSV column")
-        self.lbl_b = QLabel("Time column:")
-        self.ts_b = editable_combo(placeholder="CSV column")
+        self.ts_table = make_table(["Timestamp column(s) in the CSV"])
+        self.ts_table.setMinimumHeight(80)
+        tb = QHBoxLayout()
+        tb.addWidget(button("+ Add column", self._add_ts_clicked))
+        tb.addWidget(button("Remove", self._remove_ts_clicked))
+        tb.addStretch(1)
+        for b in arrow_buttons(lambda: self._move_ts(-1), lambda: self._move_ts(1)):
+            tb.addWidget(b)
+        ts_box = QVBoxLayout()
+        ts_box.addWidget(self.ts_table)
+        ts_box.addLayout(tb)
+        tl.addRow(ts_box)
+        tl.addRow(
+            hint(
+                "One column, or several (e.g. a date column then a time column): their "
+                "values are joined with a space, in this order, before parsing."
+            )
+        )
         self.fmt = editable_combo(TIMESTAMP_FORMATS[1:], "auto-detect (ISO 8601, dotted dates)")
-        tl.addRow(self.lbl_a, self.ts_a)
-        tl.addRow(self.lbl_b, self.ts_b)
         tl.addRow("timestamp_format:", self.fmt)
         tl.addRow(
             hint(
@@ -200,9 +201,6 @@ class SensorsTab(QWidget):
                 "a timezone are assumed to be UTC."
             )
         )
-        self.rb_single.toggled.connect(self._mode_changed)
-        self.ts_a.editTextChanged.connect(self._changed)
-        self.ts_b.editTextChanged.connect(self._changed)
         self.fmt.editTextChanged.connect(self._changed)
         el.addWidget(tg)
 
@@ -286,8 +284,7 @@ class SensorsTab(QWidget):
     def _new_entry():
         return {
             "file": "",
-            "ts_mode": "single",
-            "ts": ["", ""],
+            "ts": [""],  # timestamp column(s), joined with a space when several
             "ts_format": "",
             "mappings": [],
             "corr": "none",
@@ -345,6 +342,7 @@ class SensorsTab(QWidget):
     def _populate(self, e):
         self._loading = True
         self.map_table.setRowCount(0)
+        self.ts_table.setRowCount(0)
         if e is None:
             self.editor.setEnabled(False)
             self.file_edit.setText("")
@@ -356,9 +354,8 @@ class SensorsTab(QWidget):
             self.editor.setEnabled(True)
             self.file_edit.setText(e["file"])
             self._refresh_headers()
-            (self.rb_split if e["ts_mode"] == "split" else self.rb_single).setChecked(True)
-            self.ts_a.setEditText(e["ts"][0])
-            self.ts_b.setEditText(e["ts"][1])
+            for col in e["ts"]:
+                self._add_ts_row(col)
             self.fmt.setEditText(e["ts_format"])
             for name, col in e["mappings"]:
                 self._add_map_row(name, col)
@@ -382,8 +379,7 @@ class SensorsTab(QWidget):
         corr = "shift" if self.rb_shift.isChecked() else "start" if self.rb_start.isChecked() else "none"
         return {
             "file": self.file_edit.text().strip(),
-            "ts_mode": "split" if self.rb_split.isChecked() else "single",
-            "ts": [self.ts_a.currentText(), self.ts_b.currentText()],
+            "ts": self._ts_columns(),
             "ts_format": self.fmt.currentText(),
             "mappings": maps,
             "corr": corr,
@@ -400,16 +396,8 @@ class SensorsTab(QWidget):
         self._highlight_clashes()
 
     def _update_enabled(self):
-        split = self.rb_split.isChecked()
-        self.ts_b.setEnabled(split)
-        self.lbl_b.setEnabled(split)
-        self.lbl_a.setText("Date column:" if split else "Timestamp column:")
         self.shift_edit.setEnabled(self.rb_shift.isChecked())
         self.start_edit.setEnabled(self.rb_start.isChecked())
-
-    def _mode_changed(self, *_):
-        self._update_enabled()
-        self._changed()
 
     def _corr_changed(self, *_):
         self._update_enabled()
@@ -452,10 +440,47 @@ class SensorsTab(QWidget):
             self.preview.setRowCount(0)
             self.preview.setColumnCount(0)
         # combos
-        for combo in (self.ts_a, self.ts_b):
-            set_items(combo, self._headers)
+        for r in range(self.ts_table.rowCount()):
+            set_items(self.ts_table.cellWidget(r, 0), self._headers)
         for r in range(self.map_table.rowCount()):
             set_items(self.map_table.cellWidget(r, 1), self._headers)
+
+    # ---- timestamp column rows -------------------------------------------------
+    def _ts_columns(self) -> list[str]:
+        return [self.ts_table.cellWidget(r, 0).currentText() for r in range(self.ts_table.rowCount())]
+
+    def _add_ts_row(self, col=""):
+        r = self.ts_table.rowCount()
+        self.ts_table.insertRow(r)
+        c = editable_combo(self._headers, "CSV column")
+        c.setEditText(col)
+        c.editTextChanged.connect(self._changed)
+        self.ts_table.setCellWidget(r, 0, c)
+
+    def _add_ts_clicked(self):
+        if self._row < 0:
+            return
+        self._add_ts_row()
+        self._changed()
+
+    def _remove_ts_clicked(self):
+        if remove_selected_row(self.ts_table):
+            self._changed()
+
+    def _move_ts(self, delta):
+        r = self.ts_table.currentRow()
+        r2 = r + delta
+        if r < 0 or not 0 <= r2 < self.ts_table.rowCount():
+            return
+        cols = self._ts_columns()
+        cols[r], cols[r2] = cols[r2], cols[r]
+        self._loading = True  # rebuilding rows must not trigger commits
+        self.ts_table.setRowCount(0)
+        for col in cols:
+            self._add_ts_row(col)
+        self._loading = False
+        self.ts_table.setCurrentCell(r2, 0)
+        self._changed()
 
     # ---- mapping rows ----------------------------------------------------------
     def _add_map_row(self, name="", col=""):
@@ -540,10 +565,8 @@ class SensorsTab(QWidget):
                 if resolved:
                     file = str(Path(resolved).resolve())
             d = {"file": file}
-            if e["ts_mode"] == "split":
-                d["timestamp"] = FlowList([e["ts"][0], e["ts"][1]])
-            else:
-                d["timestamp"] = e["ts"][0]
+            # One column is written as a plain string, several as [a, b, ...].
+            d["timestamp"] = e["ts"][0] if len(e["ts"]) == 1 else FlowList(e["ts"])
             if e["ts_format"]:
                 d["timestamp_format"] = Quoted(e["ts_format"])
             for name, col in e["mappings"]:
@@ -570,10 +593,9 @@ class SensorsTab(QWidget):
             e["file"] = str(item.get("file", "") or "")
             ts = item.get("timestamp", "")
             if isinstance(ts, list):
-                e["ts_mode"] = "split"
-                e["ts"] = [str(ts[0]) if len(ts) > 0 else "", str(ts[1]) if len(ts) > 1 else ""]
+                e["ts"] = [str(col) for col in ts] or [""]
             else:
-                e["ts"] = [str(ts or ""), ""]
+                e["ts"] = [str(ts or "")]
             e["ts_format"] = str(item.get("timestamp_format", "") or "")
             if "time_shift" in item:
                 e["corr"] = "shift"
@@ -614,10 +636,10 @@ class SensorsTab(QWidget):
                 errors.append(f"{tag}: choose the CSV file.")
             elif not self._resolve(e["file"]):
                 warnings.append(f"{tag}: the CSV file '{e['file']}' was not found.")
-            if not e["ts"][0].strip():
-                errors.append(f"{tag}: choose the timestamp column.")
-            if e["ts_mode"] == "split" and not e["ts"][1].strip():
-                errors.append(f"{tag}: choose the time column (or switch to a single timestamp column).")
+            if not e["ts"]:
+                errors.append(f"{tag}: add the timestamp column.")
+            elif not all(col.strip() for col in e["ts"]):
+                errors.append(f"{tag}: choose a CSV column in every timestamp row, or remove the empty row.")
             if e["corr"] == "shift" and not SHIFT_RE_PY.match(e["shift"]):
                 errors.append(f"{tag}: time_shift must look like -01:30:00 (signed HH:MM:SS).")
             if not [m for m in e["mappings"] if m[0]]:
