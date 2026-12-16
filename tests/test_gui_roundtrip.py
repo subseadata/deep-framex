@@ -282,3 +282,78 @@ def test_an_empty_timestamp_row_is_an_error(window):
     window.sensors._add_ts_clicked()
     errors, _warnings = window.validate_all()
     assert any("timestamp row" in e for e in errors)
+
+
+# --------------------------------------------------------------------------
+# Validation goes through the library
+# --------------------------------------------------------------------------
+def test_index_variables_are_accepted_in_the_filename_template(window):
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{utc}_{index:05d}_{index1}.jpg"\n')
+    errors, warnings = window.validate_all(for_run=True)
+    assert errors == []
+    assert warnings == []
+
+
+def test_unknown_template_variable_blocks_a_run_but_not_a_save(window):
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{utc}_{dpeth}.jpg"\n')
+    errors, _ = window.validate_all(for_run=True)
+    assert any("would reject" in e and "dpeth" in e for e in errors)
+    errors, warnings = window.validate_all()
+    assert errors == []
+    assert any("would reject" in w and "dpeth" in w for w in warnings)
+
+
+DISTANCE_WITH_TOP_LEVEL_MAPPINGS = """
+rules:
+  - interval_m: 5
+mappings:
+  timestamp: ts
+  latitude: lat
+  longitude: lon
+"""
+
+
+def test_distance_rule_with_top_level_mappings_can_be_saved(window):
+    load(window, DISTANCE_WITH_TOP_LEVEL_MAPPINGS)
+    errors, warnings = window.validate_all()
+    assert errors == []
+    assert not any("would reject" in w for w in warnings)
+
+
+def test_distance_rule_with_top_level_mappings_cannot_run_from_the_gui(window):
+    load(window, DISTANCE_WITH_TOP_LEVEL_MAPPINGS)
+    errors, _ = window.validate_all(for_run=True)
+    assert any("Sensors tab" in e for e in errors)
+
+
+def test_library_rejections_are_numbered_like_the_tabs(window):
+    load(window, "rules:\n  - interval_s: 5\n  - interval_m: 5\n")
+    errors, _ = window.validate_all(for_run=True)
+    assert any("Rule 2 uses 'interval_m'" in e for e in errors)
+
+
+def test_keys_kept_verbatim_are_checked_by_the_library(window):
+    load(
+        window,
+        """
+rules:
+  - interval_s: 5
+sensor_time_shift: "01:00:00"
+sensor_start_time: "2024-01-15T10:00:00Z"
+""",
+    )
+    errors, _ = window.validate_all(for_run=True)
+    assert any("mutually exclusive" in e for e in errors)
+
+
+def test_library_warnings_are_shown(window):
+    load(window, "rules:\n  - interval_s: 5\ninterpolation_window: 0\n")
+    _, warnings = window.validate_all()
+    assert any("interpolation_window" in w and "at least 1" in w for w in warnings)
+
+
+def test_manual_start_time_without_timezone_is_an_error(window):
+    load(window, "rules:\n  - interval_s: 5\n")
+    window.startimes.dialog.set_mappings({"a.mp4": "2025-11-15T10:00:00"})
+    errors, _ = window.validate_all()
+    assert any("no timezone" in e for e in errors)

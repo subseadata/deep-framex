@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..config.spec_parser import _SENSOR_RESERVED, _parse_hms
 from ..models.core import DISTANCE_COLUMN
 
 from .helpers import (
@@ -71,18 +72,11 @@ TIMESTAMP_FORMATS = [
     "%d/%m/%Y %H:%M:%S.%f",
 ]
 
+# Restricts typing in the time_shift field; _parse_hms is what validates it.
 SHIFT_RE = QRegularExpression(r"^[+-]?\d{1,3}:[0-5]\d:[0-5]\d$")
-SHIFT_RE_PY = re.compile(r"^[+-]?\d{1,3}:[0-5]\d:[0-5]\d$")
 
-# keys inside a `sensors` entry that are NOT sensor-name mappings
-SENSOR_RESERVED = {
-    "file",
-    "timestamp",
-    "timestamp_format",
-    "time_shift",
-    "start_time",
-    "interpolation_window",
-}
+# Keys inside a `sensors` entry that are NOT sensor-name mappings.
+SENSOR_RESERVED = _SENSOR_RESERVED
 
 
 
@@ -640,8 +634,11 @@ class SensorsTab(QWidget):
                 errors.append(f"{tag}: add the timestamp column.")
             elif not all(col.strip() for col in e["ts"]):
                 errors.append(f"{tag}: choose a CSV column in every timestamp row, or remove the empty row.")
-            if e["corr"] == "shift" and not SHIFT_RE_PY.match(e["shift"]):
-                errors.append(f"{tag}: time_shift must look like -01:30:00 (signed HH:MM:SS).")
+            if e["corr"] == "shift":
+                try:
+                    _parse_hms(e["shift"])
+                except ValueError:
+                    errors.append(f"{tag}: time_shift must look like -01:30:00 (signed HH:MM:SS).")
             if not [m for m in e["mappings"] if m[0]]:
                 warnings.append(f"{tag}: no columns are mapped.")
             for name, col in e["mappings"]:

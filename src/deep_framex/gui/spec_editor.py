@@ -11,8 +11,10 @@ Tabs:  Rules | Sensors | Metadata | Start Times | Settings
 """
 
 import copy
+import re
 import sys
 import tempfile
+import warnings as pywarnings
 from pathlib import Path
 
 import yaml
@@ -39,8 +41,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
+from ..config.spec_parser import spec_from_dict
 from ..config.video_discovery import VIDEO_EXTENSIONS
 from ..models.core import DISTANCE_COLUMN
+from ..output.output_frames import validate_filename_template
 
 from .helpers import (
     button,
@@ -239,12 +243,20 @@ class MainWindow(QMainWindow):
     # ---- cross-tab helpers --------------------------------------------------------
     def available_names(self) -> list[str]:
         names = list(self.sensors.names())
-        m = self._extra.get("mappings")
-        if isinstance(m, dict):
-            names += [str(k) for k in m if k not in ("timestamp", "timestamp_format")]
-        if self.sensors.has_position():
+        if self._mappings_in_use():
+            names += [str(k) for k in self._extra["mappings"] if k not in ("timestamp", "timestamp_format")]
+        if self.sensors.has_position() or self._mappings_have_position():
             names.append(DISTANCE_COLUMN)  # derived by the library from latitude + longitude
         return list(dict.fromkeys(names))
+
+    def _mappings_in_use(self) -> bool:
+        """A top-level mappings block applies (with --data) only when there are
+        no sensors entries; the pipeline ignores it otherwise."""
+        return isinstance(self._extra.get("mappings"), dict) and not self.sensors.to_list()
+
+    def _mappings_have_position(self) -> bool:
+        m = self._extra.get("mappings")
+        return self._mappings_in_use() and bool(m.get("latitude")) and bool(m.get("longitude"))
 
     def _refresh_dependents(self):
         self.rules.refresh_columns()
@@ -326,11 +338,20 @@ class MainWindow(QMainWindow):
             return
         self.apply_spec(data, path)
 
-    def validate_all(self):
+    def validate_all(self, for_run: bool = False) -> tuple[list[str], list[str]]:
+        """Check the spec; returns (errors, warnings).
+
+        Each tab checks its own fields first, with messages that point at the
+        tab.  If those pass, the spec is parsed the way a run reads it: dumped
+        to YAML, loaded back, and given to the library's spec_from_dict and
+        validate_filename_template.  What the library rejects is an error for
+        a run.  For a save it is a warning, since it can come from a key the
+        GUI keeps verbatim and cannot edit, which must not block saving.
+        """
         names = self.available_names()
         errors, warnings = [], []
         for e, w in (
-            self.rules.validate(names, self.sensors.has_position()),
+            self.rules.validate(names),
             self.sensors.validate(),
             self.metadata.validate(),
             self.settings.validate(),
@@ -338,7 +359,38 @@ class MainWindow(QMainWindow):
         ):
             errors += e
             warnings += w
+        if errors:
+            return errors, warnings
+
+        rejected, library_warnings = self._library_check(names)
+        warnings += library_warnings
+        (errors if for_run else warnings).extend(rejected)
+        if for_run:
+            if self.rules.has_distance_rule() and not self.sensors.has_position():
+                errors.append(
+                    "Sampling by metres needs a sensor file that maps both latitude and "
+                    "longitude on the Sensors tab. Runs from the GUI do not use the "
+                    "spec's 'mappings' block."
+                )
+            elif w := self._unused_mappings_warning():
+                warnings.append(w)
         return errors, warnings
+
+    def _library_check(self, names: list[str]) -> tuple[list[str], list[str]]:
+        """Parse the spec with the library; returns (rejections, warnings)."""
+        raw = yaml.safe_load(dump_spec(self.build_spec()))
+        rejected = []
+        with pywarnings.catch_warnings(record=True) as caught:
+            pywarnings.simplefilter("always")
+            try:
+                spec = spec_from_dict(raw)
+                if spec.filename_template is not None:
+                    validate_filename_template(
+                        spec.filename_template, names, list(spec.project_metadata)
+                    )
+            except ValueError as exc:
+                rejected.append(f"deep-framex would reject this spec: {_count_from_one(str(exc))}")
+        return rejected, [str(w.message) for w in caught]
 
     def save(self, save_as: bool = False):
         self._refresh_dependents()
@@ -415,9 +467,7 @@ class MainWindow(QMainWindow):
             return
 
         self._refresh_dependents()
-        errors, warnings = self.validate_all()
-        if w := self._unused_mappings_warning():
-            warnings.append(w)
+        errors, warnings = self.validate_all(for_run=True)
         if errors:
             QMessageBox.critical(
                 self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
@@ -515,6 +565,16 @@ class MainWindow(QMainWindow):
         if files:
             self.source.setText(','.join(files))
             self.startimes.refresh_files()
+
+
+def _count_from_one(message: str) -> str:
+    """The library numbers rules, sensors, periods and constraints from 0; the
+    tabs number them from 1.  Renumber a library message to match the tabs."""
+    return re.sub(
+        r"\b(Rule|Sensor|period|constraint) (\d+)",
+        lambda m: f"{m[1]} {int(m[2]) + 1}",
+        message,
+    )
 
 
 def main():

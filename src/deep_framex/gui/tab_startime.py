@@ -395,7 +395,10 @@ class StartTimeTab(QWidget):
             if to_qdt(value) is None:
                 errors.append(f"{where}: '{value}' is not a valid ISO 8601 time (e.g. 2025-11-15T10:00:00Z).")
             elif not _TZ_RE.search(value):
-                warnings.append(f"{where}: '{value}' has no Z / +00:00 suffix; the spec expects UTC.")
+                errors.append(
+                    f"{where}: '{value}' has no timezone; add Z (or +00:00) for UTC, "
+                    "e.g. 2025-11-15T10:00:00Z."
+                )
 
         if len(self._probe_cache) == len(self.video_files):
             manual = self.dialog.mappings()

@@ -73,12 +73,16 @@ from .helpers import (
     spin_value,
 )
 
+from ..output.output_frames import _DEFAULT_TEMPLATE, _SUPPORTED_SUFFIXES
+
 from .tab_metadata import FILENAME_BUILTINS
 
-# Extensions the frame writer can save.  The dropdown offers the first two;
-# the long spellings are added only when a loaded spec already uses them.
-OUTPUT_EXTENSIONS = (".jpg", ".tif", ".jpeg", ".tiff")
-_DEFAULT_STEM = "{utc}_{video_stem}"
+# Extensions the frame writer can save come from the library.  The dropdown
+# offers the short spellings; .jpeg/.tiff are added only when a loaded spec
+# already uses them.
+OUTPUT_EXTENSIONS = _SUPPORTED_SUFFIXES
+DROPDOWN_EXTENSIONS = (".jpg", ".tif")
+_DEFAULT_STEM = os.path.splitext(_DEFAULT_TEMPLATE)[0]
 
 
 # --------------------------------------------------------------------------
@@ -102,7 +106,7 @@ class SettingsTab(QWidget):
         trow.addWidget(self.insert_var)
         ol.addRow("filename_template:", trow)
         self.ext = QComboBox()
-        self.ext.addItems(OUTPUT_EXTENSIONS[:2])
+        self.ext.addItems(DROPDOWN_EXTENSIONS)
         self.ext.setToolTip("Image format of the extracted frames: JPEG or TIFF")
         erow = QHBoxLayout()
         erow.addWidget(self.ext)
@@ -294,19 +298,11 @@ class SettingsTab(QWidget):
 
     def validate(self):
         errors, warnings = [], []
+        # Unknown variables and format errors are checked by the library's
+        # validate_filename_template, in MainWindow.validate_all.
         tpl = self.template.text().strip()
-        if tpl:
-            try:
-                fields = [f for _, f, _, _ in string.Formatter().parse(tpl) if f]
-            except ValueError as exc:
-                warnings.append(f"filename_template cannot be parsed ({exc}); the tool would fall back to the default.")
-                fields = []
-            for f in fields:
-                base = re.split(r"[.\[]", f, 1)[0]
-                if base not in self._known_vars:
-                    warnings.append(f"filename_template uses {{{base}}}, which is not a sensor name or metadata key.")
-            if "{utc}" not in tpl:
-                warnings.append("filename_template has no {utc}: frames may silently overwrite each other.")
+        if tpl and "{utc}" not in tpl:
+            warnings.append("filename_template has no {utc}: frames may silently overwrite each other.")
         if self.workers.value() > 1 and not self.stream.isChecked():
             warnings.append("max_workers > 1 without stream_output can use a lot of memory.")
         return errors, warnings

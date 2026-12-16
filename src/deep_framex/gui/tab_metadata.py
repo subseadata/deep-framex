@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..output.output_frames import _BUILTIN_KEYS
+
 from .helpers import (
     button,
     hint,
@@ -24,7 +26,8 @@ from .helpers import (
 # Constants
 # --------------------------------------------------------------------------
 
-FILENAME_BUILTINS = ["utc", "video_stem", "offset_s"]
+# Variables every filename template can use, from the library (utc first).
+FILENAME_BUILTINS = sorted(_BUILTIN_KEYS, key=lambda k: (k != "utc", k))
 
 # metadata presets: layer -> [(key, where it ends up)]
 METADATA_PRESETS = {

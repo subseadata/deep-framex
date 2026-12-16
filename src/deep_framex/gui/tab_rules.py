@@ -376,17 +376,17 @@ class RulesTab(QWidget):
         else:
             self._populate(None)
 
-    def validate(self, names, positioned: bool = True):
-        """positioned: some sensor file maps both latitude and longitude."""
+    def has_distance_rule(self) -> bool:
+        """True when some rule samples by distance (interval_m)."""
+        return any(r["unit"] == "m" for r in self._rules)
+
+    def validate(self, names):
+        # Whether interval_m rules have a position source is checked by the
+        # library (spec_from_dict), which also knows about a top-level mappings block.
         errors, warnings = [], []
         if not self._rules:
             errors.append("Rules: add at least one rule (the 'rules' section is required).")
         for i, r in enumerate(self._rules, 1):
-            if r["unit"] == "m" and not positioned:
-                errors.append(
-                    f"Rule {i}: sampling by metres needs a sensor file that maps both "
-                    "latitude and longitude (Sensors tab)."
-                )
             for j, p in enumerate(r["periods"], 1):
                 s, e = to_qdt(p["start"]), to_qdt(p["end"])
                 if s and e and e.toMSecsSinceEpoch() <= s.toMSecsSinceEpoch():
