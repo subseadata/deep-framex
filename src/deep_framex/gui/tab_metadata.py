@@ -63,7 +63,13 @@ METADATA_TARGETS = {k: t for items in METADATA_PRESETS.values() for k, t in item
 # Metadata tab
 # --------------------------------------------------------------------------
 class MetadataTab(QWidget):
-    def __init__(self):
+    """Edits the spec's metadata: key/value pairs written into every frame.
+
+    Each row shows where its key ends up (iFDO, IPTC, EXIF or the custom
+    XMP namespace).
+    """
+
+    def __init__(self) -> None:
         super().__init__()
         lay = QVBoxLayout(self)
         lay.addWidget(
@@ -96,20 +102,21 @@ class MetadataTab(QWidget):
             bar.addWidget(b)
         lay.addLayout(bar)
 
-    def _set_target(self, row):
+    def _set_target(self, row) -> None:
         key = (self.table.item(row, 0).text() if self.table.item(row, 0) else "").strip()
         text = METADATA_TARGETS.get(key, "XMP custom namespace" if key else "")
         item = QTableWidgetItem(text)
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, 2, item)
 
-    def _cell_changed(self, row, col):
+    def _cell_changed(self, row, col) -> None:
         if col == 0:
             self.table.blockSignals(True)
             self._set_target(row)
             self.table.blockSignals(False)
 
-    def add_row(self, key="", value="", focus=True):
+    def add_row(self, key: str = "", value: str = "", focus: bool = True) -> None:
+        """Append a key/value row; with focus, start editing it."""
         self.table.blockSignals(True)
         r = self.table.rowCount()
         self.table.insertRow(r)
@@ -121,7 +128,7 @@ class MetadataTab(QWidget):
             self.table.setCurrentCell(r, 1 if key else 0)
             self.table.editItem(self.table.item(r, 1 if key else 0))
 
-    def _move(self, delta):
+    def _move(self, delta) -> None:
         r = self.table.currentRow()
         r2 = r + delta
         if r < 0 or not 0 <= r2 < self.table.rowCount():
@@ -139,13 +146,15 @@ class MetadataTab(QWidget):
             self.add_row(k, v, focus=False)
         self.table.setCurrentCell(r2, 0)
 
-    def add_preset(self, key):
+    def add_preset(self, key: str) -> None:
+        """Add a row for a common key, or select it if it is already there."""
         if key in self.keys():
             self.table.setCurrentCell(self.keys().index(key), 1)
             return
         self.add_row(key)
 
     def keys(self) -> list[str]:
+        """Every row's key, stripped (empty for rows with no key yet)."""
         out = []
         for r in range(self.table.rowCount()):
             it = self.table.item(r, 0)
@@ -154,6 +163,7 @@ class MetadataTab(QWidget):
 
     # ---- import / export / validation --------------------------------------------
     def to_dict(self) -> dict:
+        """The spec's 'metadata' mapping; rows with no key are left out."""
         d = {}
         for r in range(self.table.rowCount()):
             k = self.table.item(r, 0).text().strip() if self.table.item(r, 0) else ""
@@ -162,7 +172,13 @@ class MetadataTab(QWidget):
                 d[k] = Quoted(v)
         return d
 
-    def from_dict(self, data, warnings: list[str]):
+    def from_dict(self, data: dict | None, warnings: list[str]) -> None:
+        """Load the spec's 'metadata' mapping, replacing the rows.
+
+        Args:
+            data:     the 'metadata' value from the spec.
+            warnings: a problem with it is appended here.
+        """
         self.table.setRowCount(0)
         if data is None:
             return
@@ -172,7 +188,8 @@ class MetadataTab(QWidget):
         for k, v in data.items():
             self.add_row(str(k), "" if v is None else str(v), focus=False)
 
-    def validate(self):
+    def validate(self) -> tuple[list[str], list[str]]:
+        """Check the rows; returns (errors, warnings)."""
         errors, warnings = [], []
         keys = [k for k in self.keys() if k]
         for k in sorted({k for k in keys if keys.count(k) > 1}):

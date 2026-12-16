@@ -45,7 +45,12 @@ _DEFAULT_STEM = os.path.splitext(_DEFAULT_TEMPLATE)[0]
 # Settings tab
 # --------------------------------------------------------------------------
 class SettingsTab(QWidget):
-    def __init__(self):
+    """Edits the spec's top-level options: filename template and output
+    format, sampling offset, interpolation window, stream_output,
+    max_workers and the XMP namespace.
+    """
+
+    def __init__(self) -> None:
         super().__init__()
         lay = QVBoxLayout(self)
 
@@ -143,7 +148,9 @@ class SettingsTab(QWidget):
         self.set_variable_choices([], [])
 
     # ---- behaviour -----------------------------------------------------------
-    def set_variable_choices(self, sensor_names, meta_keys):
+    def set_variable_choices(self, sensor_names: list[str], meta_keys: list[str]) -> None:
+        """Set the variables offered by "Insert variable…": the built-ins,
+        then sensor names, then metadata keys."""
         self._known_vars = list(dict.fromkeys(FILENAME_BUILTINS + list(sensor_names) + [k for k in meta_keys if k]))
         self.insert_var.blockSignals(True)
         self.insert_var.clear()
@@ -151,13 +158,13 @@ class SettingsTab(QWidget):
         self.insert_var.addItems(self._known_vars)
         self.insert_var.blockSignals(False)
 
-    def _insert_variable(self, index):
+    def _insert_variable(self, index) -> None:
         if index > 0:
             self.template.insert("{" + self.insert_var.itemText(index) + "}")
             self.template.setFocus()
         self.insert_var.setCurrentIndex(0)
 
-    def _set_ext(self, ext: str):
+    def _set_ext(self, ext: str) -> None:
         """Select ext in the dropdown, adding it if it is a long spelling (.jpeg/.tiff)."""
         if self.ext.findText(ext) < 0:
             self.ext.addItem(ext)
@@ -173,7 +180,7 @@ class SettingsTab(QWidget):
                 return template[: -len(ext)], template[-len(ext):]
         return template, None
 
-    def _template_changed(self, text):
+    def _template_changed(self, text) -> None:
         # An extension typed into the field moves into the dropdown.
         stem, ext = self._split_ext(text)
         if ext is not None:
@@ -196,7 +203,7 @@ class SettingsTab(QWidget):
             "from the dropdown."
         )
 
-    def _workers_changed(self, v):
+    def _workers_changed(self, v) -> None:
         cores = os.cpu_count() or 1
         notes = []
         if v > 1 and not self.stream.isChecked():
@@ -208,6 +215,7 @@ class SettingsTab(QWidget):
 
     # ---- import / export / validation --------------------------------------------
     def to_dict(self) -> dict:
+        """The options as top-level spec keys; defaults are left out."""
         d = {}
         stem = self.template.text().strip()
         ext = self.ext.currentText()
@@ -227,8 +235,16 @@ class SettingsTab(QWidget):
             d["xmp_namespace_prefix"] = self.xmp_prefix.text().strip()
         return d
 
-    def from_dict(self, data: dict, warnings: list[str]):
-        def num(key, cast):
+    def from_dict(self, data: dict, warnings: list[str]) -> None:
+        """Load the options from the whole spec mapping.
+
+        Args:
+            data:     the spec as read from YAML.
+            warnings: problems found (values that are not numbers, an
+                      unsupported extension) are appended here.
+        """
+
+        def num(key: str, cast: type) -> float | int | None:
             if data.get(key) is None:
                 return None
             try:
@@ -271,7 +287,8 @@ class SettingsTab(QWidget):
         warnings.append(f"'{key}' must be true or false, got {value!r}; it was turned off.")
         return False
 
-    def validate(self):
+    def validate(self) -> tuple[list[str], list[str]]:
+        """Check the options; returns (errors, warnings)."""
         errors, warnings = [], []
         # Unknown variables and format errors are checked by the library's
         # validate_filename_template, in MainWindow.validate_all.

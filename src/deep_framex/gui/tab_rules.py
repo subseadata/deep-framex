@@ -2,6 +2,7 @@
 """Editor tab for frame-sampling rules, time periods, and sensor constraints."""
 
 import copy
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -42,14 +43,26 @@ UNITS = {
     "m": ("interval_m", " m", "metres travelled (interval_m)"),
 }
 
-def clean_num(x):
+def clean_num(x: float) -> float | int:
+    """A whole-number float as an int (so YAML shows 1200, not 1200.0)."""
     return int(x) if isinstance(x, float) and x.is_integer() else x
 
 # --------------------------------------------------------------------------
 # Rules tab
 # --------------------------------------------------------------------------
 class RulesTab(QWidget):
-    def __init__(self, names_provider):
+    """Edits the spec's rules: an interval (seconds or metres), optional
+    periods and optional sensor constraints for each.
+
+    Each rule is held as a dict with keys unit ("s" or "m"), interval,
+    periods ([{start, end}] as ISO 8601 UTC text) and constraints
+    ([{column, min, max}]).
+
+    Args:
+        names_provider: returns the sensor names constraints may use.
+    """
+
+    def __init__(self, names_provider: Callable[[], list[str]]) -> None:
         super().__init__()
         self._names = names_provider
         self._rules: list[dict] = []
@@ -143,11 +156,11 @@ class RulesTab(QWidget):
 
     # ---- model <-> list ------------------------------------------------
     @staticmethod
-    def _new_rule():
+    def _new_rule() -> dict:
         return {"unit": "s", "interval": 10.0, "periods": [], "constraints": []}
 
     @staticmethod
-    def _summary(rule, i):
+    def _summary(rule: dict, i: int) -> str:
         txt = f"Rule {i + 1}: every {rule['interval']:g} {rule['unit']}"
         if rule["periods"]:
             txt += f" · {len(rule['periods'])} period(s)"
@@ -155,16 +168,18 @@ class RulesTab(QWidget):
             txt += f" · {len(rule['constraints'])} constraint(s)"
         return txt
 
-    def _refresh_items(self):
+    def _refresh_items(self) -> None:
         for i, r in enumerate(self._rules):
             self.list.item(i).setText(self._summary(r, i))
 
-    def add_rule(self):
+    def add_rule(self) -> None:
+        """Append a rule (one frame every 10 s) and select it."""
         self._rules.append(self._new_rule())
         self.list.addItem(self._summary(self._rules[-1], len(self._rules) - 1))
         self.list.setCurrentRow(len(self._rules) - 1)
 
-    def duplicate_rule(self):
+    def duplicate_rule(self) -> None:
+        """Insert a copy of the selected rule after it."""
         r = self.list.currentRow()
         if r < 0:
             return
@@ -173,7 +188,8 @@ class RulesTab(QWidget):
         self._refresh_items()
         self.list.setCurrentRow(r + 1)
 
-    def delete_rule(self):
+    def delete_rule(self) -> None:
+        """Delete the selected rule."""
         r = self.list.currentRow()
         if r < 0:
             return
@@ -181,7 +197,8 @@ class RulesTab(QWidget):
         self.list.takeItem(r)
         self._refresh_items()
 
-    def move(self, delta):
+    def move(self, delta: int) -> None:
+        """Move the selected rule up (delta -1) or down (+1)."""
         r = self.list.currentRow()
         r2 = r + delta
         if r < 0 or not 0 <= r2 < len(self._rules):
@@ -191,11 +208,11 @@ class RulesTab(QWidget):
         self.list.setCurrentRow(r2)
 
     # ---- editor <-> model ----------------------------------------------
-    def _on_row(self, row):
+    def _on_row(self, row) -> None:
         self._row = row
         self._populate(self._rules[row] if 0 <= row < len(self._rules) else None)
 
-    def _populate(self, rule):
+    def _populate(self, rule) -> None:
         self._loading = True
         self.periods.setRowCount(0)
         self.constraints.setRowCount(0)
@@ -234,18 +251,18 @@ class RulesTab(QWidget):
             "constraints": constraints,
         }
 
-    def _unit_changed(self, *_):
+    def _unit_changed(self, *_) -> None:
         self.interval.setSuffix(UNITS[self.unit.currentData()][1])
         self._changed()
 
-    def _changed(self, *_):
+    def _changed(self, *_) -> None:
         if self._loading or not 0 <= self._row < len(self._rules):
             return
         self._rules[self._row] = self._collect()
         self.list.item(self._row).setText(self._summary(self._rules[self._row], self._row))
 
     # ---- periods ---------------------------------------------------------
-    def _add_period_row(self, start=None, end=None):
+    def _add_period_row(self, start=None, end=None) -> None:
         r = self.periods.rowCount()
         self.periods.insertRow(r)
         for col, iso in ((0, start or now_utc_iso()), (1, end or now_utc_iso(3600))):
@@ -253,18 +270,18 @@ class RulesTab(QWidget):
             w.dateTimeChanged.connect(self._changed)
             self.periods.setCellWidget(r, col, w)
 
-    def _add_period_clicked(self):
+    def _add_period_clicked(self) -> None:
         if self._row < 0:
             return
         self._add_period_row()
         self._changed()
 
-    def _remove_period_clicked(self):
+    def _remove_period_clicked(self) -> None:
         if remove_selected_row(self.periods):
             self._changed()
 
     # ---- constraints -----------------------------------------------------
-    def _add_constraint_row(self, column="", mn=None, mx=None):
+    def _add_constraint_row(self, column="", mn=None, mx=None) -> None:
         r = self.constraints.rowCount()
         self.constraints.insertRow(r)
         combo = NoScrollComboBox()
@@ -282,23 +299,25 @@ class RulesTab(QWidget):
             w.changed.connect(self._changed)
             self.constraints.setCellWidget(r, col, w)
 
-    def _add_constraint_clicked(self):
+    def _add_constraint_clicked(self) -> None:
         if self._row < 0:
             return
         self._add_constraint_row()
         self._changed()
 
-    def _remove_constraint_clicked(self):
+    def _remove_constraint_clicked(self) -> None:
         if remove_selected_row(self.constraints):
             self._changed()
 
-    def refresh_columns(self):
+    def refresh_columns(self) -> None:
+        """Update the constraint column choices after sensor names change."""
         names = list(self._names())
         for r in range(self.constraints.rowCount()):
             refill_combo(self.constraints.cellWidget(r, 0), names)
 
     # ---- import / export / validation -------------------------------------
     def to_list(self) -> list[dict]:
+        """The rules as the spec's 'rules' list."""
         out = []
         for r in self._rules:
             d = {UNITS[r["unit"]][0]: float(r["interval"])}
@@ -317,7 +336,14 @@ class RulesTab(QWidget):
             out.append(d)
         return out
 
-    def from_list(self, data, warnings: list[str]):
+    def from_list(self, data: list | None, warnings: list[str]) -> None:
+        """Load the spec's 'rules' list, replacing the current rules.
+
+        Args:
+            data:     the 'rules' value from the spec.
+            warnings: problems found (skipped rules, unreadable values) are
+                      appended here.
+        """
         self._rules = []
         self._row = -1
         self.list.clear()
@@ -379,7 +405,12 @@ class RulesTab(QWidget):
         """True when some rule samples by distance (interval_m)."""
         return any(r["unit"] == "m" for r in self._rules)
 
-    def validate(self, names):
+    def validate(self, names: list[str]) -> tuple[list[str], list[str]]:
+        """Check the rules; returns (errors, warnings).
+
+        Args:
+            names: the sensor names a run will have (for constraint columns).
+        """
         # Whether interval_m rules have a position source is checked by the
         # library (spec_from_dict), which also knows about a top-level mappings block.
         errors, warnings = [], []

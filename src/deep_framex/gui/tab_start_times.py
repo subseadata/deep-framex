@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QTableWidget,
     QTableWidgetItem,
@@ -54,7 +55,7 @@ _TZ_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
 class ProbeResult:
     """What probing one video found: its creation_time, or why it failed."""
 
-    def __init__(self, extracted: datetime | None = None, error: str | None = None):
+    def __init__(self, extracted: datetime | None = None, error: str | None = None) -> None:
         self.extracted = extracted
         self.error = error
 
@@ -62,7 +63,7 @@ class ProbeResult:
 class StartTimeResult:
     """One preview row: the start time a run will use, and where it came from."""
 
-    def __init__(self, start: str = "", source: str = "", error: str | None = None):
+    def __init__(self, start: str = "", source: str = "", error: str | None = None) -> None:
         self.start = start
         self.source = source
         self.error = error
@@ -88,11 +89,15 @@ def resolve_start_time(
 
 
 class ProbeWorker(QObject):
-    """Probe a batch of videos in a separate thread and emit cached results."""
+    """Probes a batch of videos in a worker thread.
+
+    Signals:
+        finished: emitted with a list of ProbeResult, one per file, in order.
+    """
 
     finished = Signal(object)
 
-    def __init__(self, files: list[Path]):
+    def __init__(self, files: list[Path]) -> None:
         super().__init__()
         self.files = files
 
@@ -102,7 +107,8 @@ class ProbeWorker(QObject):
         except Exception as exc:
             return ProbeResult(error=str(exc))
 
-    def run(self):
+    def run(self) -> None:
+        """Probe every file and emit finished with the results."""
         results = [self._try_probe(path) for path in self.files]
         self.finished.emit(results)
 
@@ -116,7 +122,7 @@ class VideoStartTimesDialog(QDialog):
 
     mappings_changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Manual video start times")
         self.resize(560, 300)
@@ -151,6 +157,8 @@ class VideoStartTimesDialog(QDialog):
         layout.addLayout(buttons)
 
     def mappings(self) -> dict[str, str]:
+        """Complete rows as {video basename: start time}; incomplete rows are
+        left out."""
         mappings = {}
         for row in range(self.video_start_times_table.rowCount()):
             filename_item = self.video_start_times_table.item(row, 0)
@@ -170,7 +178,8 @@ class VideoStartTimesDialog(QDialog):
             out.append((f.text().strip() if f else "", t.text().strip() if t else ""))
         return out
 
-    def set_mappings(self, mappings: dict[str, str]):
+    def set_mappings(self, mappings: dict[str, str]) -> None:
+        """Replace the rows with mappings, then emit mappings_changed once."""
         table = self.video_start_times_table
         table.blockSignals(True)  # one preview refresh at the end, not one per cell
         table.setRowCount(0)
@@ -182,7 +191,8 @@ class VideoStartTimesDialog(QDialog):
         table.blockSignals(False)
         self.mappings_changed.emit()
 
-    def add_mapping(self):
+    def add_mapping(self) -> None:
+        """Append an empty row and start editing its filename."""
         row = self.video_start_times_table.rowCount()
         self.video_start_times_table.insertRow(row)
         self.video_start_times_table.setItem(row, 0, QTableWidgetItem(""))
@@ -192,7 +202,8 @@ class VideoStartTimesDialog(QDialog):
             self.video_start_times_table.item(row, 0)
         )
 
-    def remove_mapping(self):
+    def remove_mapping(self) -> None:
+        """Remove the selected row."""
         if remove_selected_row(self.video_start_times_table):
             self.mappings_changed.emit()
 
@@ -201,7 +212,17 @@ class VideoStartTimesDialog(QDialog):
 # Start Time tab
 # --------------------------------------------------------------------------
 class StartTimeTab(QWidget):
-    def __init__(self, source=None):
+    """Shows the UTC start time a run will use for each Source video, and
+    edits the spec's video_start_times overrides.
+
+    Videos are probed for their creation_time tag in a worker thread; a
+    manual time for a file wins over its tag.
+
+    Args:
+        source: the main window's Source field, read when refresh_files runs.
+    """
+
+    def __init__(self, source: QLineEdit) -> None:
         super().__init__()
         self.video_files: list[Path] = []
         self._probe_results: list[ProbeResult] = []
@@ -252,13 +273,14 @@ class StartTimeTab(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         main_layout.addWidget(self.table, 1)
 
-    def _show_dialog(self):
+    def _show_dialog(self) -> None:
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()
 
     # ---- folder / files ---------------------------------------------------------
-    def refresh_files(self):
+    def refresh_files(self) -> None:
+        """List the Source videos and start probing their creation_time."""
         paths = split_source(self.source.text())
         if not paths:
             return
@@ -287,12 +309,13 @@ class StartTimeTab(QWidget):
         self.loading.setVisible(True)
         self._preview_thread.start()
 
-    def _apply_probe_results(self, results):
+    def _apply_probe_results(self, results) -> None:
         self.loading.setVisible(False)
         self._probe_results = results
         self.refresh_preview()
 
-    def populate_table(self):
+    def populate_table(self) -> None:
+        """Fill the table with one empty row per video."""
         self.table.setUpdatesEnabled(False)
         try:
             self.table.setRowCount(len(self.video_files))
@@ -306,7 +329,8 @@ class StartTimeTab(QWidget):
             self.table.setUpdatesEnabled(True)
 
     # ---- preview -------------------------------------------------------------------
-    def refresh_preview(self):
+    def refresh_preview(self) -> None:
+        """Show each video's start time, where it comes from, and its status."""
         if not self.video_files:
             return
         manual = self.dialog.mappings()
@@ -377,6 +401,7 @@ class StartTimeTab(QWidget):
         return {}
 
     def validate(self) -> tuple[list[str], list[str]]:
+        """Check the manual start times; returns (errors, warnings)."""
         errors: list[str] = []
         warnings: list[str] = []
         tag = "Start time"

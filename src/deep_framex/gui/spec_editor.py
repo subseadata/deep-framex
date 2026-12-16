@@ -23,7 +23,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -74,9 +74,19 @@ HANDLED_TOP_LEVEL = {
 
 
 class ProcessOutputWindow(QDialog):
+    """Runs deep-framex as a subprocess and shows its output as it arrives.
+
+    The window owns the temporary spec file the run reads, and deletes it
+    when the process ends or the window closes.
+
+    Signals:
+        process_completed: emitted once, when the process finishes or fails
+                           to start.
+    """
+
     process_completed = Signal()
 
-    def __init__(self, spec_path: Path, parent=None):
+    def __init__(self, spec_path: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("deep-framex output")
         self.resize(760, 500)
@@ -110,10 +120,11 @@ class ProcessOutputWindow(QDialog):
         self.process.finished.connect(self._on_finished)
         self.process.errorOccurred.connect(self._on_error)
 
-    def start(self, program: str, arguments: list[str]):
+    def start(self, program: str, arguments: list[str]) -> None:
+        """Start program with arguments; output appears in the window."""
         self.process.start(program, arguments)
 
-    def _read_output(self):
+    def _read_output(self) -> None:
         output = bytes(self.process.readAllStandardOutput()).decode(
             "utf-8", errors="replace"
         )
@@ -122,7 +133,7 @@ class ProcessOutputWindow(QDialog):
             scrollbar = self.output.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
-    def _on_finished(self, exit_code, exit_status):
+    def _on_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_output()
         if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
             self.status.setText("Finished successfully.")
@@ -132,7 +143,7 @@ class ProcessOutputWindow(QDialog):
         self._cleanup_spec()
         self._notify_completed()
 
-    def _on_error(self, error):
+    def _on_error(self, error: QProcess.ProcessError) -> None:
         message = self.process.errorString()
         self.output.appendPlainText(f"\nProcess error: {message}")
         if error == QProcess.ProcessError.FailedToStart:
@@ -141,12 +152,12 @@ class ProcessOutputWindow(QDialog):
             self._cleanup_spec()
             self._notify_completed()
 
-    def _notify_completed(self):
+    def _notify_completed(self) -> None:
         if not self._completion_notified:
             self._completion_notified = True
             self.process_completed.emit()
 
-    def _cleanup_spec(self):
+    def _cleanup_spec(self) -> None:
         try:
             self._spec_path.unlink(missing_ok=True)
         except OSError as exc:
@@ -154,7 +165,8 @@ class ProcessOutputWindow(QDialog):
                 f"\nCould not remove temporary spec {self._spec_path}: {exc}"
             )
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Ask before closing while the process runs; closing stops it."""
         if self.process.state() != QProcess.ProcessState.NotRunning:
             answer = QMessageBox.question(
                 self,
@@ -177,7 +189,17 @@ class ProcessOutputWindow(QDialog):
 # Main window
 # --------------------------------------------------------------------------
 class MainWindow(QMainWindow):
-    def __init__(self, path: str | None = None):
+    """The spec editor: one tab per part of the spec, plus Source, output
+    folder, Save/Load and Run.
+
+    Top-level keys the tabs do not edit are kept in _extra and written back
+    unchanged.
+
+    Args:
+        path: a spec file to load at start, if any.
+    """
+
+    def __init__(self, path: str | None = None) -> None:
         super().__init__()
         self.resize(1200, 850)
         self._path: str | None = None
@@ -243,6 +265,11 @@ class MainWindow(QMainWindow):
 
     # ---- cross-tab helpers --------------------------------------------------------
     def available_names(self) -> list[str]:
+        """Sensor names a run will have: for constraints and filename templates.
+
+        Sensors tab names, a top-level mappings block's names when it applies,
+        and distance_along when some source maps latitude and longitude.
+        """
         names = list(self.sensors.names())
         if self._mappings_in_use():
             names += [str(k) for k in self._extra["mappings"] if k not in ("timestamp", "timestamp_format")]
@@ -259,7 +286,7 @@ class MainWindow(QMainWindow):
         m = self._extra.get("mappings")
         return self._mappings_in_use() and bool(m.get("latitude")) and bool(m.get("longitude"))
 
-    def _refresh_dependents(self):
+    def _refresh_dependents(self) -> None:
         self.rules.refresh_columns()
         self.settings.set_variable_choices(self.available_names(), self.metadata.keys())
 
@@ -275,7 +302,7 @@ class MainWindow(QMainWindow):
             )
         return None
 
-    def _update_title(self):
+    def _update_title(self) -> None:
         self.setWindowTitle(f"deep-framex — {self._path or 'untitled'}")
 
     # ---- build / apply -------------------------------------------------------------
@@ -294,7 +321,16 @@ class MainWindow(QMainWindow):
         spec.update(self.start_times.to_dict())
         return spec
 
-    def apply_spec(self, data: dict, path: str | None):
+    def apply_spec(self, data: dict, path: str | None) -> None:
+        """Load a parsed spec into the tabs, replacing what they show.
+
+        Problems found while loading are collected and shown in one message.
+
+        Args:
+            data: the spec as read from YAML.
+            path: the file it came from, used to resolve relative sensor CSV
+                  paths; None for a new spec.
+        """
         warnings: list[str] = []
         self._path = path
         self.sensors.base_dir = str(Path(path).parent) if path else None
@@ -318,17 +354,20 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Loaded with warnings", "\n".join(f"• {w}" for w in warnings))
 
     # ---- actions ---------------------------------------------------------------------
-    def new_spec(self):
+    def new_spec(self) -> None:
+        """Clear every tab and start an untitled spec with one rule."""
         self.apply_spec({}, None)
         self.rules.add_rule()
 
-    def load(self):
+    def load(self) -> None:
+        """Ask for a spec file and load it."""
         start = str(Path(self._path).parent) if self._path else ""
         path, _ = QFileDialog.getOpenFileName(self, "Load spec", start, "YAML (*.yaml *.yml);;All files (*)")
         if path:
             self.load_path(path)
 
-    def load_path(self, path: str):
+    def load_path(self, path: str) -> None:
+        """Read the spec at path and load it; errors are shown in a dialog."""
         try:
             data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError) as exc:
@@ -417,7 +456,12 @@ class MainWindow(QMainWindow):
                 return False
         return True
 
-    def save(self, save_as: bool = False):
+    def save(self, save_as: bool = False) -> None:
+        """Validate and save the spec to its file.
+
+        Args:
+            save_as: ask for a file name even when the spec already has one.
+        """
         if not self._confirm_valid("Save"):
             return
         path = self._path
@@ -439,7 +483,8 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.statusBar().showMessage(f"Saved {path}", 8000)
 
-    def browse_output_folder(self):
+    def browse_output_folder(self) -> None:
+        """Ask for the folder extracted frames are written to."""
         folder = QFileDialog.getExistingDirectory(
             self,
             "Select output folder",
@@ -448,7 +493,13 @@ class MainWindow(QMainWindow):
         if folder:
             self.output_dir.setText(folder)
 
-    def run_deep_framex(self):
+    def run_deep_framex(self) -> None:
+        """Validate the spec and run deep-framex on the Source videos.
+
+        The spec is written to a temporary file with absolute sensor CSV
+        paths, and the CLI runs as a subprocess (with --plan when the plan
+        box is ticked).  If a run is already going, its window is shown.
+        """
         if (
             self._run_window is not None
             and self._run_window.process.state() != QProcess.ProcessState.NotRunning
@@ -522,11 +573,12 @@ class MainWindow(QMainWindow):
         output_window.show()
         output_window.start(sys.executable, arguments)
 
-    def _clear_run_window(self, window: ProcessOutputWindow):
+    def _clear_run_window(self, window: ProcessOutputWindow) -> None:
         if self._run_window is window:
             self._run_window = None
 
-    def select_folder(self):
+    def select_folder(self) -> None:
+        """Ask for a folder of videos and use it as the Source."""
         start = str(Path(self._path).parent) if self._path else ""
         folder = QFileDialog.getExistingDirectory(
             self,
@@ -538,7 +590,8 @@ class MainWindow(QMainWindow):
             self.source.setText(folder)
             self.start_times.refresh_files()
 
-    def select_files(self):
+    def select_files(self) -> None:
+        """Ask for video files and use them as the Source."""
         start = str(Path(self._path).parent) if self._path else ""
         patterns = " ".join(f"*{ext}" for ext in sorted(VIDEO_EXTENSIONS))
         # getOpenFileNames returns (files, filter); files is empty on Cancel.
@@ -564,7 +617,8 @@ def _count_from_one(message: str) -> str:
     )
 
 
-def main():
+def main() -> None:
+    """Open the GUI; a spec path may be given as the first argument."""
     app = QApplication(sys.argv)
     win = MainWindow(sys.argv[1] if len(sys.argv) > 1 else None)
     win.show()

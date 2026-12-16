@@ -1,6 +1,7 @@
 
 """Helper functions used throughout the GUI for YAML serialization, UTC conversion, and Qt widgets."""
 
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QWidget,
 )
@@ -42,7 +44,10 @@ class FlowList(list):
 
 
 class SpecDumper(yaml.SafeDumper):
-    def increase_indent(self, flow=False, indentless=False):  # indent list items
+    """YAML dumper for specs: list items are indented under their key."""
+
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+        """Indent block sequences (PyYAML leaves them flush with the key)."""
         return super().increase_indent(flow, False)
 
 
@@ -57,6 +62,17 @@ SpecDumper.add_representer(
 
 
 def dump_spec(spec: dict) -> str:
+    """Render a spec dict as YAML text, as the GUI saves it.
+
+    Keys keep their order, top-level sections are separated by a blank line,
+    and a comment header names the editor.
+
+    Args:
+        spec: the spec as built by MainWindow.build_spec.
+
+    Returns:
+        The YAML document, ending in a newline.
+    """
     body = yaml.dump(
         spec,
         Dumper=SpecDumper,
@@ -80,8 +96,11 @@ def dump_spec(spec: dict) -> str:
 # --------------------------------------------------------------------------
 # Date/time helpers (everything is UTC)
 # --------------------------------------------------------------------------
-def make_qdt(y, mo, d, h, mi, s, ms=0) -> QDateTime:
-    date, time = QDate(y, mo, d), QTime(h, mi, s, ms)
+def make_qdt(
+    year: int, month: int, day: int, hour: int, minute: int, second: int, msec: int = 0
+) -> QDateTime:
+    """Build a UTC QDateTime from its fields."""
+    date, time = QDate(year, month, day), QTime(hour, minute, second, msec)
     try:
         return QDateTime(date, time, QTimeZone.utc())
     except TypeError:  # older PySide6
@@ -135,6 +154,7 @@ def to_qdt(value) -> QDateTime | None:
 
 
 def from_qdt(q: QDateTime) -> str:
+    """QDateTime -> ISO 8601 UTC text ending in Z, with milliseconds if any."""
     q = q.toUTC()
     d, t = q.date(), q.time()
     s = f"{d.year():04d}-{d.month():02d}-{d.day():02d}T{t.hour():02d}:{t.minute():02d}:{t.second():02d}"
@@ -144,6 +164,8 @@ def from_qdt(q: QDateTime) -> str:
 
 
 def now_utc_iso(add_secs: int = 0) -> str:
+    """The current UTC minute (seconds and milliseconds zeroed), plus add_secs,
+    as ISO 8601 text: the default for a new period or start time."""
     q = QDateTime.currentDateTimeUtc()
     q = q.addSecs(-q.time().second() + add_secs).addMSecs(-q.time().msec())
     return from_qdt(q)
@@ -153,11 +175,12 @@ class _NoScrollUnlessFocused:
     """Mixin: ignore the mouse wheel unless the widget has focus, so scrolling
     a form does not change the combo or date edit under the pointer."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-    def wheelEvent(self, event):
+    def wheelEvent(self, event) -> None:
+        """Scroll the value only when focused; otherwise let the form scroll."""
         if self.hasFocus():
             super().wheelEvent(event)
         else:
@@ -165,14 +188,22 @@ class _NoScrollUnlessFocused:
 
 
 class NoScrollQDateTimeEdit(_NoScrollUnlessFocused, QDateTimeEdit):
-    pass
+    """Date edit that ignores the mouse wheel unless it has focus."""
 
 
 class NoScrollComboBox(_NoScrollUnlessFocused, QComboBox):
-    pass
+    """Combo box that ignores the mouse wheel unless it has focus."""
 
 
 def utc_edit(iso: str | None = None) -> QDateTimeEdit:
+    """A date-time picker that shows and edits UTC, to the millisecond.
+
+    Args:
+        iso: the time to show, as ISO 8601 text; the current minute if None.
+
+    Returns:
+        The edit, remembering iso so utc_text() can return it unchanged.
+    """
     w = NoScrollQDateTimeEdit()
     w.setCalendarPopup(True)
     w.setDisplayFormat("yyyy-MM-dd HH:mm:ss.zzz 'UTC'")
@@ -216,7 +247,7 @@ def set_spin(spin, value) -> None:
     spin.setProperty(_LOADED, value)
 
 
-def spin_value(spin):
+def spin_value(spin: QSpinBox | QDoubleSpinBox) -> float:
     """The spin box's value: the loaded value if the box still shows it."""
     loaded = spin.property(_LOADED)
     current = spin.value()
@@ -237,7 +268,9 @@ class OptionalNumber(QWidget):
 
     changed = Signal()
 
-    def __init__(self, spin, label="", parent=None):
+    def __init__(
+        self, spin: QSpinBox | QDoubleSpinBox, label: str = "", parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self.spin = spin
         self.check = QCheckBox(label)
@@ -249,14 +282,17 @@ class OptionalNumber(QWidget):
         self.check.toggled.connect(self._toggled)
         spin.valueChanged.connect(lambda *_: self.changed.emit())
 
-    def _toggled(self, on):
+    def _toggled(self, on) -> None:
         self.spin.setEnabled(on)
         self.changed.emit()
 
-    def value(self):
+    def value(self) -> float | None:
+        """The number, or None while the checkbox is off."""
         return spin_value(self.spin) if self.check.isChecked() else None
 
-    def set_value(self, v):
+    def set_value(self, v: float | None) -> None:
+        """Show v (ticking the checkbox), or untick it for None, without
+        emitting changed."""
         self.check.blockSignals(True)
         self.spin.blockSignals(True)
         if v is None:
@@ -270,7 +306,10 @@ class OptionalNumber(QWidget):
         self.spin.blockSignals(False)
 
 
-def number_spin(decimals=3, lo=-1e9, hi=1e9, suffix="", value=0.0) -> QDoubleSpinBox:
+def number_spin(
+    decimals: int = 3, lo: float = -1e9, hi: float = 1e9, suffix: str = "", value: float = 0.0
+) -> QDoubleSpinBox:
+    """A spin box for decimals, stepping by its last shown digit."""
     s = QDoubleSpinBox()
     s.setDecimals(decimals)
     s.setRange(lo, hi)
@@ -280,7 +319,11 @@ def number_spin(decimals=3, lo=-1e9, hi=1e9, suffix="", value=0.0) -> QDoubleSpi
     return s
 
 
-def editable_combo(items=(), placeholder="") -> QComboBox:
+def editable_combo(items: Iterable[str] = (), placeholder: str = "") -> QComboBox:
+    """An editable combo that starts empty: pick one of items or type a value.
+
+    Typed text is not added to the list.
+    """
     c = NoScrollComboBox()
     c.setEditable(True)
     c.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -292,7 +335,7 @@ def editable_combo(items=(), placeholder="") -> QComboBox:
     return c
 
 
-def refill_combo(combo: QComboBox, items):
+def refill_combo(combo: QComboBox, items: Iterable) -> None:
     """Replace a combo's items, keeping what it shows.
 
     An editable combo keeps the typed text, with no item selected.  A
@@ -324,7 +367,7 @@ def split_source(text: str) -> list[str]:
     return [p.strip() for p in text.split(",") if p.strip()]
 
 
-def _select_row_of(table: QTableWidget, widget):
+def _select_row_of(table: QTableWidget, widget: QWidget | None) -> None:
     """When focus lands inside a cell widget, make that cell the current one.
 
     Cell widgets (combos, date pickers...) swallow the click, so without this
@@ -346,7 +389,12 @@ def _select_row_of(table: QTableWidget, widget):
         pass
 
 
-def make_table(headers) -> QTableWidget:
+def make_table(headers: list[str]) -> QTableWidget:
+    """A single-selection table with stretched columns, for rows of cell widgets.
+
+    Focus moving into a cell widget makes that row current, so Remove and
+    the arrow buttons act on the row being edited.
+    """
     t = QTableWidget(0, len(headers))
     QApplication.instance().focusChanged.connect(lambda _old, new, t=t: _select_row_of(t, new))
     t.setHorizontalHeaderLabels(headers)
@@ -361,6 +409,11 @@ def make_table(headers) -> QTableWidget:
 
 
 def remove_selected_row(table: QTableWidget) -> bool:
+    """Remove the current row, or the last row when none is current.
+
+    Returns:
+        True if a row was removed, False if the table was empty.
+    """
     row = table.currentRow()
     if row < 0:
         row = table.rowCount() - 1
@@ -370,7 +423,17 @@ def remove_selected_row(table: QTableWidget) -> bool:
     return True
 
 
-def button(text, slot, tip="", width=None) -> QPushButton:
+def button(
+    text: str, slot: Callable[[], object], tip: str = "", width: int | None = None
+) -> QPushButton:
+    """A push button that calls slot() when clicked.
+
+    Args:
+        text:  the label.
+        slot:  called with no arguments.
+        tip:   optional tooltip.
+        width: optional fixed width in pixels.
+    """
     b = QPushButton(text)
     b.clicked.connect(lambda *_: slot())
     if tip:
@@ -380,7 +443,9 @@ def button(text, slot, tip="", width=None) -> QPushButton:
     return b
 
 
-def arrow_buttons(up_slot, down_slot):
+def arrow_buttons(
+    up_slot: Callable[[], object], down_slot: Callable[[], object]
+) -> tuple[QPushButton, QPushButton]:
     """Small ↑ / ↓ buttons used next to every reorderable list or table."""
     return (
         button("↑", up_slot, "Move up", width=30),
@@ -388,7 +453,8 @@ def arrow_buttons(up_slot, down_slot):
     )
 
 
-def hint(text) -> QLabel:
+def hint(text: str) -> QLabel:
+    """A grey, word-wrapped label for help text under a field."""
     lab = QLabel(text)
     lab.setWordWrap(True)
     lab.setStyleSheet("color: gray;")

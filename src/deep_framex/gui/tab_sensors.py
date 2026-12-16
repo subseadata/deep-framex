@@ -81,6 +81,11 @@ SENSOR_RESERVED = _SENSOR_RESERVED
 # Helpers
 # --------------------------------------------------------------------------
 def read_csv_preview(path: str, nrows: int = 6) -> list[list[str]]:
+    """The first nrows rows of a CSV (header first), guessing the delimiter.
+
+    Returns:
+        The rows as lists of cells; empty if the file is missing or unreadable.
+    """
     if not path or not os.path.isfile(path):
         return []
     try:
@@ -105,7 +110,20 @@ def read_csv_preview(path: str, nrows: int = 6) -> list[list[str]]:
 # Sensors tab
 # --------------------------------------------------------------------------
 class SensorsTab(QWidget):
-    def __init__(self):
+    """Edits the spec's sensors list: one entry per CSV file, with its
+    timestamp column(s) and format, the columns to read, an optional clock
+    correction and an optional interpolation window.
+
+    Each entry is held as a dict with keys file, ts (timestamp columns),
+    ts_format, mappings ([name, CSV column] pairs), corr ("none", "shift" or
+    "start"), shift, start and window.
+
+    Attributes:
+        base_dir: folder of the loaded spec, used to find CSVs given as
+                  relative paths; None for a new spec.
+    """
+
+    def __init__(self) -> None:
         super().__init__()
         self._entries: list[dict] = []
         self._row = -1
@@ -261,7 +279,7 @@ class SensorsTab(QWidget):
 
     # ---- entries list ----------------------------------------------------
     @staticmethod
-    def _new_entry():
+    def _new_entry() -> dict:
         return {
             "file": "",
             "ts": [""],  # timestamp column(s), joined with a space when several
@@ -274,21 +292,23 @@ class SensorsTab(QWidget):
         }
 
     @staticmethod
-    def _label(e):
+    def _label(e: dict) -> str:
         name = Path(e["file"]).name if e["file"] else "(no file yet)"
         n = len([m for m in e["mappings"] if m[0]])
         return f"{name} · {n} column(s)"
 
-    def _refresh_items(self):
+    def _refresh_items(self) -> None:
         for i, e in enumerate(self._entries):
             self.list.item(i).setText(self._label(e))
 
-    def add_entry(self):
+    def add_entry(self) -> None:
+        """Append an empty sensor entry and select it."""
         self._entries.append(self._new_entry())
         self.list.addItem(self._label(self._entries[-1]))
         self.list.setCurrentRow(len(self._entries) - 1)
 
-    def duplicate_entry(self):
+    def duplicate_entry(self) -> None:
+        """Insert a copy of the selected entry after it."""
         r = self.list.currentRow()
         if r < 0:
             return
@@ -297,7 +317,8 @@ class SensorsTab(QWidget):
         self._refresh_items()
         self.list.setCurrentRow(r + 1)
 
-    def delete_entry(self):
+    def delete_entry(self) -> None:
+        """Delete the selected entry."""
         r = self.list.currentRow()
         if r < 0:
             return
@@ -305,7 +326,8 @@ class SensorsTab(QWidget):
         self.list.takeItem(r)
         self._refresh_items()
 
-    def move_entry(self, delta):
+    def move_entry(self, delta: int) -> None:
+        """Move the selected entry up (delta -1) or down (+1)."""
         r = self.list.currentRow()
         r2 = r + delta
         if r < 0 or not 0 <= r2 < len(self._entries):
@@ -315,11 +337,11 @@ class SensorsTab(QWidget):
         self.list.setCurrentRow(r2)
 
     # ---- editor <-> model --------------------------------------------------
-    def _on_row(self, row):
+    def _on_row(self, row) -> None:
         self._row = row
         self._populate(self._entries[row] if 0 <= row < len(self._entries) else None)
 
-    def _populate(self, e):
+    def _populate(self, e) -> None:
         self._loading = True
         self.map_table.setRowCount(0)
         self.ts_table.setRowCount(0)
@@ -368,18 +390,18 @@ class SensorsTab(QWidget):
             "window": self.window.value(),
         }
 
-    def _changed(self, *_):
+    def _changed(self, *_) -> None:
         if self._loading or not 0 <= self._row < len(self._entries):
             return
         self._entries[self._row] = self._collect()
         self.list.item(self._row).setText(self._label(self._entries[self._row]))
         self._highlight_clashes()
 
-    def _update_enabled(self):
+    def _update_enabled(self) -> None:
         self.shift_edit.setEnabled(self.rb_shift.isChecked())
         self.start_edit.setEnabled(self.rb_start.isChecked())
 
-    def _corr_changed(self, *_):
+    def _corr_changed(self, *_) -> None:
         self._update_enabled()
         self._changed()
 
@@ -395,7 +417,7 @@ class SensorsTab(QWidget):
                 return str(c)
         return ""
 
-    def _browse(self):
+    def _browse(self) -> None:
         start = str(Path(self.file_edit.text()).parent) if self.file_edit.text() else ""
         path, _ = QFileDialog.getOpenFileName(
             self, "Sensor CSV", start, "CSV / text (*.csv *.tsv *.txt);;All files (*)"
@@ -404,7 +426,7 @@ class SensorsTab(QWidget):
             self.file_edit.setText(path)
             self._refresh_headers()
 
-    def _refresh_headers(self):
+    def _refresh_headers(self) -> None:
         rows = read_csv_preview(self._resolve(self.file_edit.text().strip()))
         self._headers = rows[0] if rows else []
         # preview
@@ -429,7 +451,7 @@ class SensorsTab(QWidget):
     def _ts_columns(self) -> list[str]:
         return [self.ts_table.cellWidget(r, 0).currentText() for r in range(self.ts_table.rowCount())]
 
-    def _add_ts_row(self, col=""):
+    def _add_ts_row(self, col="") -> None:
         r = self.ts_table.rowCount()
         self.ts_table.insertRow(r)
         c = editable_combo(self._headers, "CSV column")
@@ -437,17 +459,17 @@ class SensorsTab(QWidget):
         c.editTextChanged.connect(self._changed)
         self.ts_table.setCellWidget(r, 0, c)
 
-    def _add_ts_clicked(self):
+    def _add_ts_clicked(self) -> None:
         if self._row < 0:
             return
         self._add_ts_row()
         self._changed()
 
-    def _remove_ts_clicked(self):
+    def _remove_ts_clicked(self) -> None:
         if remove_selected_row(self.ts_table):
             self._changed()
 
-    def _move_ts(self, delta):
+    def _move_ts(self, delta) -> None:
         r = self.ts_table.currentRow()
         r2 = r + delta
         if r < 0 or not 0 <= r2 < self.ts_table.rowCount():
@@ -463,7 +485,7 @@ class SensorsTab(QWidget):
         self._changed()
 
     # ---- mapping rows ----------------------------------------------------------
-    def _add_map_row(self, name="", col=""):
+    def _add_map_row(self, name="", col="") -> None:
         r = self.map_table.rowCount()
         self.map_table.insertRow(r)
         n = editable_combo(RECOGNISED_NAMES, "e.g. depth")
@@ -475,17 +497,17 @@ class SensorsTab(QWidget):
         self.map_table.setCellWidget(r, 0, n)
         self.map_table.setCellWidget(r, 1, c)
 
-    def _add_map_clicked(self):
+    def _add_map_clicked(self) -> None:
         if self._row < 0:
             return
         self._add_map_row()
         self._changed()
 
-    def _remove_map_clicked(self):
+    def _remove_map_clicked(self) -> None:
         if remove_selected_row(self.map_table):
             self._changed()
 
-    def _move_map(self, delta):
+    def _move_map(self, delta) -> None:
         r = self.map_table.currentRow()
         r2 = r + delta
         if r < 0 or not 0 <= r2 < self.map_table.rowCount():
@@ -500,7 +522,7 @@ class SensorsTab(QWidget):
         self.map_table.setCurrentCell(r2, 0)
         self._changed()
 
-    def _highlight_clashes(self):
+    def _highlight_clashes(self) -> None:
         others = set()
         for i, e in enumerate(self._entries):
             if i != self._row:
@@ -521,6 +543,7 @@ class SensorsTab(QWidget):
         )
 
     def names(self) -> list[str]:
+        """Every mapped sensor name, in order, without repeats."""
         seen, out = set(), []
         for e in self._entries:
             for name, _ in e["mappings"]:
@@ -561,7 +584,14 @@ class SensorsTab(QWidget):
             out.append(d)
         return out
 
-    def from_list(self, data, warnings: list[str]):
+    def from_list(self, data: list | None, warnings: list[str]) -> None:
+        """Load the spec's 'sensors' list, replacing the current entries.
+
+        Args:
+            data:     the 'sensors' value from the spec.
+            warnings: problems found (skipped entries, unreadable values)
+                      are appended here.
+        """
         self._entries = []
         self._row = -1
         self.list.clear()
@@ -607,7 +637,8 @@ class SensorsTab(QWidget):
         else:
             self._populate(None)
 
-    def validate(self):
+    def validate(self) -> tuple[list[str], list[str]]:
+        """Check the entries; returns (errors, warnings)."""
         errors, warnings = [], []
         owners: dict[str, list[str]] = {}
         for i, e in enumerate(self._entries, 1):
