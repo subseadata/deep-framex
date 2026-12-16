@@ -42,7 +42,19 @@ The notebooks read `clip.mp4`, `sensor.csv` and write `frames/` using paths rela
 
 `06-video-start.py`, `07-sensor-time.py` and `08-playground.py` download the same three larger clips (~75 MB each) into `EX-clips/` on demand via a button in the notebook; the rest run entirely on the bundled sample files.
 
+## GUI
+
+Run `deep-framex` with no arguments to open the GUI, which builds and loads extraction specs and runs them:
+
+```
+uv run deep-framex
+```
+
+`deep-framex-gui spec.yaml` does the same and opens `spec.yaml` on startup.
+
 ## Command-line use
+
+Passing a source and a spec runs headless, with no GUI:
 
 ```
 deep-framex <source> --spec <yaml> [--data <csv>] [--output <dir>]

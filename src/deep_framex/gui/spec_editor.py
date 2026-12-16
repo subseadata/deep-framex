@@ -6,8 +6,8 @@ deep-framex.
 
 Tabs:  Rules | Sensors | Metadata | StartTime| Settings
 
-    uv sync --extra gui
-    uv run deep-framex-gui
+    uv run deep-framex                 # no arguments opens the GUI
+    uv run deep-framex-gui [spec.yaml] # same, optionally loading a spec
 """
 
 import copy
