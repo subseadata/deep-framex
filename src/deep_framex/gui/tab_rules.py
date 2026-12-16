@@ -343,13 +343,18 @@ class RulesTab(QWidget):
                 if not isinstance(c, dict) or "column" not in c:
                     warnings.append(f"Rule {i}: a constraint without 'column' was skipped.")
                     continue
-                rule["constraints"].append(
-                    {
-                        "column": str(c["column"]),
-                        "min": float(c["min"]) if c.get("min") is not None else None,
-                        "max": float(c["max"]) if c.get("max") is not None else None,
-                    }
-                )
+                constraint = {"column": str(c["column"]), "min": None, "max": None}
+                for bound in ("min", "max"):
+                    if c.get(bound) is None:
+                        continue
+                    try:
+                        constraint[bound] = float(c[bound])
+                    except (TypeError, ValueError):
+                        warnings.append(
+                            f"Rule {i}: constraint on '{c['column']}' has a {bound} of "
+                            f"{c[bound]!r}, which is not a number; that bound was left unset."
+                        )
+                rule["constraints"].append(constraint)
             self._rules.append(rule)
             self.list.addItem(self._summary(rule, len(self._rules) - 1))
         if self._rules:

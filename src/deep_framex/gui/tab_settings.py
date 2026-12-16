@@ -271,10 +271,22 @@ class SettingsTab(QWidget):
         self.workers.blockSignals(True)
         self.workers.setValue(num("max_workers", int) or 1)
         self.workers.blockSignals(False)
-        self.stream.setChecked(bool(data.get("stream_output", False)))
+        self.stream.setChecked(self._read_bool(data, "stream_output", warnings))
         self.workers_note.setText("")
         self.xmp_uri.setText(str(data.get("xmp_namespace_uri", "") or ""))
         self.xmp_prefix.setText(str(data.get("xmp_namespace_prefix", "") or ""))
+
+    @staticmethod
+    def _read_bool(data: dict, key: str, warnings: list[str]) -> bool:
+        """Read a true/false key the way the library does: a YAML bool, or the
+        string "true"/"false" in any case.  bool("false") would be True."""
+        value = data.get(key, False)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            return value.strip().lower() == "true"
+        warnings.append(f"'{key}' must be true or false, got {value!r}; it was turned off.")
+        return False
 
     def validate(self):
         errors, warnings = [], []

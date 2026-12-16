@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
+from ..config.video_discovery import VIDEO_EXTENSIONS
 from ..models.core import DISTANCE_COLUMN
 
 from .helpers import (
@@ -502,15 +503,17 @@ class MainWindow(QMainWindow):
 
     def select_files(self):
         start = str(Path(self._path).parent) if self._path else ""
-        files = QFileDialog.getOpenFileNames(
+        patterns = " ".join(f"*{ext}" for ext in sorted(VIDEO_EXTENSIONS))
+        # getOpenFileNames returns (files, filter); files is empty on Cancel.
+        files, _ = QFileDialog.getOpenFileNames(
             self,
             "Select video files",
             start,
-            "Video files (*.mp4 *.avi *.mov *.mkv);;All files (*)"
+            f"Video files ({patterns});;All files (*)"
         )
 
         if files:
-            self.source.setText(','.join(files[0]))
+            self.source.setText(','.join(files))
             self.startimes.refresh_files()
 
 

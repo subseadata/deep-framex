@@ -160,7 +160,9 @@ def launch_gui() -> None:
     unhelpful error, so that case exits early with a pointer to the CLI.
     """
     if sys.platform.startswith("linux") and not (
-        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        os.environ.get("DISPLAY")
+        or os.environ.get("WAYLAND_DISPLAY")
+        or os.environ.get("QT_QPA_PLATFORM")  # e.g. offscreen, vnc: Qt needs no display
     ):
         print(
             "Error: no display found, so the GUI cannot open.\n"
