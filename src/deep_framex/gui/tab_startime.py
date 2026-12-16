@@ -34,6 +34,8 @@ from .helpers import (
     to_qdt,
     remove_selected_row,
     Quoted,
+    parse_iso,
+    iso_utc,
 )
 
 
@@ -42,18 +44,6 @@ from .helpers import (
 # --------------------------------------------------------------------------
 
 _TZ_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
-
-
-def as_iso_utc(value) -> str:
-    """Normalize a YAML datetime or string to ISO 8601 text ending in ``Z``."""
-    if isinstance(value, datetime):
-        if value.tzinfo is not None:
-            value = value.astimezone(timezone.utc)
-        text = value.strftime("%Y-%m-%dT%H:%M:%S")
-        if value.microsecond:
-            text += f".{value.microsecond:06d}"
-        return text + "Z"
-    return str(value)
 
 
 # --------------------------------------------------------------------------
@@ -357,7 +347,17 @@ class StartTimeTab(QWidget):
         raw = data.get("video_start_times")
         mappings: dict[str, str] = {}
         if isinstance(raw, dict):
-            mappings = {str(k): as_iso_utc(v) for k, v in raw.items()}
+            for name, value in raw.items():
+                dt = parse_iso(value)
+                if dt is None:
+                    mappings[str(name)] = str(value)  # shown as invalid in the preview
+                    continue
+                if dt.tzinfo is None:
+                    warnings.append(
+                        f"video_start_times: the time for '{name}' has no timezone; it was "
+                        "read as UTC and will be saved with Z."
+                    )
+                mappings[str(name)] = iso_utc(dt)
         elif raw is not None:
             warnings.append(
                 "'video_start_times' must be a mapping of filename to ISO 8601 time; it was kept unchanged."

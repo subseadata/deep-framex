@@ -49,7 +49,11 @@ from .helpers import (
     OptionalNumber,
     Quoted,
     editable_combo,
-    FlowList
+    FlowList,
+    parse_iso,
+    iso_utc,
+    set_utc,
+    utc_text,
 )
 
 
@@ -360,7 +364,7 @@ class SensorsTab(QWidget):
                 self._add_map_row(name, col)
             {"none": self.rb_none, "shift": self.rb_shift, "start": self.rb_start}[e["corr"]].setChecked(True)
             self.shift_edit.setText(e["shift"])
-            self.start_edit.setDateTime(to_qdt(e["start"]) or QDateTime.currentDateTimeUtc())
+            set_utc(self.start_edit, e["start"])
             self.window.set_value(e["window"])
             self._update_enabled()
             self._highlight_clashes()
@@ -384,7 +388,7 @@ class SensorsTab(QWidget):
             "mappings": maps,
             "corr": corr,
             "shift": self.shift_edit.text().strip(),
-            "start": from_qdt(self.start_edit.dateTime()),
+            "start": utc_text(self.start_edit),
             "window": self.window.value(),
         }
 
@@ -577,12 +581,17 @@ class SensorsTab(QWidget):
                 if "start_time" in item:
                     warnings.append(f"Sensor entry {i}: both time_shift and start_time were set; start_time was ignored.")
             elif "start_time" in item:
-                q = to_qdt(item["start_time"])
-                if q is None:
+                dt = parse_iso(item["start_time"])
+                if dt is None:
                     warnings.append(f"Sensor entry {i}: start_time could not be read and was dropped.")
                 else:
+                    if dt.tzinfo is None:
+                        warnings.append(
+                            f"Sensor entry {i}: start_time has no timezone; it was read as UTC "
+                            "and will be saved with Z."
+                        )
                     e["corr"] = "start"
-                    e["start"] = from_qdt(q)
+                    e["start"] = iso_utc(dt)
             if item.get("interpolation_window") is not None:
                 try:
                     e["window"] = int(item["interpolation_window"])

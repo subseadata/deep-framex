@@ -29,7 +29,12 @@ from .helpers import (
     OptionalNumber,
     refill_combo,
     Quoted,
-    NoScrollComboBox
+    NoScrollComboBox,
+    parse_iso,
+    iso_utc,
+    set_spin,
+    spin_value,
+    utc_text,
 )
 
 # Rule units: (spec key, interval suffix, label in the unit dropdown)
@@ -201,7 +206,7 @@ class RulesTab(QWidget):
             self.editor.setEnabled(True)
             self.unit.setCurrentIndex(self.unit.findData(rule["unit"]))
             self.interval.setSuffix(UNITS[rule["unit"]][1])
-            self.interval.setValue(rule["interval"])
+            set_spin(self.interval, rule["interval"])
             for p in rule["periods"]:
                 self._add_period_row(p["start"], p["end"])
             for c in rule["constraints"]:
@@ -213,7 +218,7 @@ class RulesTab(QWidget):
         for r in range(self.periods.rowCount()):
             s = self.periods.cellWidget(r, 0)
             e = self.periods.cellWidget(r, 1)
-            periods.append({"start": from_qdt(s.dateTime()), "end": from_qdt(e.dateTime())})
+            periods.append({"start": utc_text(s), "end": utc_text(e)})
         constraints = []
         for r in range(self.constraints.rowCount()):
             constraints.append(
@@ -225,7 +230,7 @@ class RulesTab(QWidget):
             )
         return {
             "unit": self.unit.currentData(),
-            "interval": self.interval.value(),
+            "interval": spin_value(self.interval),
             "periods": periods,
             "constraints": constraints,
         }
@@ -332,13 +337,22 @@ class RulesTab(QWidget):
             except (TypeError, ValueError):
                 warnings.append(f"Rule {i} skipped: {keys[0]} is not a number.")
                 continue
-            for p in item.get("periods") or []:
-                s = to_qdt(p.get("start", "")) if isinstance(p, dict) else None
-                e = to_qdt(p.get("end", "")) if isinstance(p, dict) else None
-                if s is None or e is None:
-                    warnings.append(f"Rule {i}: a period with an unreadable start/end was skipped.")
+            for j, p in enumerate(item.get("periods") or [], 1):
+                period = {}
+                for key in ("start", "end"):
+                    dt = parse_iso(p.get(key, "")) if isinstance(p, dict) else None
+                    if dt is None:
+                        break
+                    if dt.tzinfo is None:
+                        warnings.append(
+                            f"Rule {i}, period {j}: {key} has no timezone; it was read as "
+                            "UTC and will be saved with Z."
+                        )
+                    period[key] = iso_utc(dt)
+                else:
+                    rule["periods"].append(period)
                     continue
-                rule["periods"].append({"start": from_qdt(s), "end": from_qdt(e)})
+                warnings.append(f"Rule {i}: a period with an unreadable start/end was skipped.")
             for c in item.get("constraints") or []:
                 if not isinstance(c, dict) or "column" not in c:
                     warnings.append(f"Rule {i}: a constraint without 'column' was skipped.")

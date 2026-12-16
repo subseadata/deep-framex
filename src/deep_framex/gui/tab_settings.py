@@ -68,7 +68,9 @@ from .helpers import (
     OptionalNumber,
     refill_combo,
     Quoted,
-    editable_combo
+    editable_combo,
+    set_spin,
+    spin_value,
 )
 
 from .tab_metadata import FILENAME_BUILTINS
@@ -206,7 +208,9 @@ class SettingsTab(QWidget):
         """Split a supported extension off the end of template, if there is one."""
         for ext in OUTPUT_EXTENSIONS:
             if template.lower().endswith(ext):
-                return template[: -len(ext)], ext
+                # Keep the spelling as written: .JPEG stays .JPEG, so output
+                # file names don't change on case-sensitive filesystems.
+                return template[: -len(ext)], template[-len(ext):]
         return template, None
 
     def _template_changed(self, text):
@@ -245,8 +249,8 @@ class SettingsTab(QWidget):
             d["interpolation_window"] = int(self.window.value())
         if self.stream.isChecked():
             d["stream_output"] = True
-        if self.workers.value() > 1:
-            d["max_workers"] = int(self.workers.value())
+        if spin_value(self.workers) > 1:
+            d["max_workers"] = int(spin_value(self.workers))
         if self.xmp_uri.text().strip():
             d["xmp_namespace_uri"] = self.xmp_uri.text().strip()
         if self.xmp_prefix.text().strip():
@@ -269,7 +273,7 @@ class SettingsTab(QWidget):
         self.offset.set_value(num("initial_offset_s", float))
         self.window.set_value(num("interpolation_window", int))
         self.workers.blockSignals(True)
-        self.workers.setValue(num("max_workers", int) or 1)
+        set_spin(self.workers, num("max_workers", int) or 1)
         self.workers.blockSignals(False)
         self.stream.setChecked(self._read_bool(data, "stream_output", warnings))
         self.workers_note.setText("")

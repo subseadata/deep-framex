@@ -118,3 +118,121 @@ metadata:
     assert spec["rules"][1] == {"interval_s": 10.0}
     assert spec["metadata"] == {"cruise_id": "FK250101"}  # loading carried on
     assert any("not a number" in text for _kind, text in dialogs)
+
+
+# --------------------------------------------------------------------------
+# Values the widgets would round, clamp or truncate are saved as loaded
+# --------------------------------------------------------------------------
+def test_numbers_beyond_widget_precision_and_range_are_kept(window):
+    load(
+        window,
+        """
+rules:
+  - interval_s: 0.0333333
+    constraints:
+      - column: depth
+        min: 1000.12345
+initial_offset_s: 0.12345
+interpolation_window: 5000
+max_workers: 512
+""",
+    )
+    window.rules.list.setCurrentRow(0)  # show the rule in the editor
+    spec = saved(window)
+    assert spec["rules"][0]["interval_s"] == 0.0333333
+    assert spec["rules"][0]["constraints"][0]["min"] == 1000.12345
+    assert spec["initial_offset_s"] == 0.12345
+    assert spec["interpolation_window"] == 5000
+    assert spec["max_workers"] == 512
+
+
+def test_editing_one_field_keeps_the_other_loaded_values(window):
+    load(
+        window,
+        """
+rules:
+  - interval_s: 0.0333333
+    periods:
+      - start: "2024-01-15T10:00:00.123456Z"
+        end: "2024-01-15T10:30:00Z"
+""",
+    )
+    window.rules.list.setCurrentRow(0)
+    window.rules._add_period_clicked()  # an edit that re-reads every widget
+    rule = saved(window)["rules"][0]
+    assert rule["interval_s"] == 0.0333333
+    assert rule["periods"][0]["start"] == "2024-01-15T10:00:00.123456Z"
+
+
+def test_an_edited_number_saves_the_new_value(window):
+    load(window, "rules:\n  - interval_s: 0.0333333\n")
+    window.rules.list.setCurrentRow(0)
+    window.rules.interval.setValue(2.5)
+    assert saved(window)["rules"][0]["interval_s"] == 2.5
+
+
+def test_sub_millisecond_times_are_kept(window):
+    load(
+        window,
+        """
+rules:
+  - interval_s: 5
+    periods:
+      - start: "2024-01-15T10:00:00.000250Z"
+        end: "2024-01-15T10:30:00.123456Z"
+sensors:
+  - file: nav.csv
+    timestamp: ts
+    latitude: lat
+    start_time: "2024-01-15T09:59:59.999999Z"
+video_start_times:
+  a.mp4: "2024-01-15T10:00:00.000001Z"
+""",
+    )
+    spec = saved(window)
+    assert spec["rules"][0]["periods"][0] == {
+        "start": "2024-01-15T10:00:00.000250Z",
+        "end": "2024-01-15T10:30:00.123456Z",
+    }
+    assert spec["sensors"][0]["start_time"] == "2024-01-15T09:59:59.999999Z"
+    assert spec["video_start_times"] == {"a.mp4": "2024-01-15T10:00:00.000001Z"}
+
+
+def test_filename_extension_keeps_its_case(window):
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{utc}_{video_stem}.JPEG"\n')
+    assert saved(window)["filename_template"] == "{utc}_{video_stem}.JPEG"
+
+
+def test_times_without_a_timezone_warn_when_read_as_utc(window, dialogs):
+    load(
+        window,
+        """
+rules:
+  - interval_s: 5
+    periods:
+      - start: 2024-01-15 10:00:00
+        end: "2024-01-15T10:30:00Z"
+sensors:
+  - file: nav.csv
+    timestamp: ts
+    latitude: lat
+    start_time: "2024-01-15T09:00:00"
+video_start_times:
+  a.mp4: 2024-01-15 10:00:00
+""",
+    )
+    spec = saved(window)
+    assert spec["rules"][0]["periods"][0]["start"] == "2024-01-15T10:00:00Z"
+    assert spec["sensors"][0]["start_time"] == "2024-01-15T09:00:00Z"
+    assert spec["video_start_times"] == {"a.mp4": "2024-01-15T10:00:00Z"}
+    text = " ".join(t for _kind, t in dialogs)
+    assert text.count("has no timezone") == 3
+
+
+def test_date_edits_show_and_return_utc_whatever_the_local_time_zone(app):
+    from deep_framex.gui.helpers import utc_edit, utc_text
+
+    edit = utc_edit("2024-01-15T10:00:00Z")
+    assert edit.text() == "2024-01-15 10:00:00.000 UTC"
+    edit.setDateTime(edit.dateTime().addSecs(60))  # a user edit
+    assert utc_text(edit) == "2024-01-15T10:01:00Z"

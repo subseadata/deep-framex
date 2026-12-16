@@ -86,24 +86,54 @@ def make_qdt(y, mo, d, h, mi, s, ms=0) -> QDateTime:
         return QDateTime(date, time, Qt.TimeSpec.UTC)
 
 
-def to_qdt(value) -> QDateTime | None:
-    """ISO 8601 string (or datetime) -> QDateTime holding the UTC fields."""
+def parse_iso(value) -> datetime | None:
+    """ISO 8601 string (or YAML datetime) -> datetime, or None if unreadable.
+
+    The result is naive when the value gives no UTC offset; callers decide
+    whether to warn about that before treating it as UTC.
+    """
     if isinstance(value, datetime):
-        dt = value
-    else:
-        s = str(value).strip()
-        if s[-1:] in ("Z", "z"):
-            s = s[:-1] + "+00:00"
-        try:
-            dt = datetime.fromisoformat(s)
-        except ValueError:
-            return None
+        return value
+    s = str(value).strip()
+    if s[-1:] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def iso_utc(dt: datetime) -> str:
+    """datetime -> ISO 8601 UTC text ending in Z, keeping microseconds.
+
+    A naive datetime is taken to be UTC.
+    """
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    s = dt.strftime("%Y-%m-%dT%H:%M:%S")
+    if dt.microsecond % 1000:
+        s += f".{dt.microsecond:06d}"
+    elif dt.microsecond:
+        s += f".{dt.microsecond // 1000:03d}"
+    return s + "Z"
+
+
+def to_qdt(value) -> QDateTime | None:
+    """ISO 8601 string (or datetime) -> QDateTime holding the UTC fields.
+
+    QDateTime stores milliseconds, so anything finer is dropped here; see
+    utc_text() for keeping a loaded value exact.
+    """
+    dt = parse_iso(value)
+    if dt is None:
+        return None
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc)
     return make_qdt(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond // 1000)
 
 
 def from_qdt(q: QDateTime) -> str:
+    q = q.toUTC()
     d, t = q.date(), q.time()
     s = f"{d.year():04d}-{d.month():02d}-{d.day():02d}T{t.hour():02d}:{t.minute():02d}:{t.second():02d}"
     if t.msec():
@@ -132,8 +162,57 @@ def utc_edit(iso: str | None = None) -> QDateTimeEdit:
     w = NoScrollQDateTimeEdit()
     w.setCalendarPopup(True)
     w.setDisplayFormat("yyyy-MM-dd HH:mm:ss.zzz 'UTC'")
-    w.setDateTime(to_qdt(iso or now_utc_iso()) or QDateTime.currentDateTimeUtc())
+    # Without this the edit works in the machine's local time zone: it shows
+    # 10:00Z as 05:00 under the 'UTC' label on an EST machine, and reading it
+    # back shifts every time by the UTC offset.
+    w.setTimeZone(QTimeZone.utc())
+    set_utc(w, iso or now_utc_iso())
     return w
+
+
+# --------------------------------------------------------------------------
+# Keeping loaded values exact
+# --------------------------------------------------------------------------
+# Spin boxes round to their decimals and clamp to their range, and date edits
+# keep only milliseconds.  Each widget remembers the value it was loaded with
+# (as a Qt property, which survives PySide re-wrapping cell widgets), and the
+# readers below return that value while the widget still shows it, so an
+# unedited field saves back exactly as loaded.
+_LOADED = "deepFramexLoaded"
+
+
+def set_utc(edit: QDateTimeEdit, iso: str) -> None:
+    """Show iso in a date edit and remember it."""
+    edit.setDateTime(to_qdt(iso) or QDateTime.currentDateTimeUtc())
+    edit.setProperty(_LOADED, iso)
+
+
+def utc_text(edit: QDateTimeEdit) -> str:
+    """The date edit's time as UTC text: the loaded text if it is unchanged."""
+    current = from_qdt(edit.dateTime())
+    loaded = edit.property(_LOADED)
+    if loaded and (q := to_qdt(loaded)) is not None and from_qdt(q) == current:
+        return loaded
+    return current
+
+
+def set_spin(spin, value) -> None:
+    """Show value in a spin box and remember it."""
+    spin.setValue(value)
+    spin.setProperty(_LOADED, value)
+
+
+def spin_value(spin):
+    """The spin box's value: the loaded value if the box still shows it."""
+    loaded = spin.property(_LOADED)
+    current = spin.value()
+    if loaded is None:
+        return current
+    shown = min(max(loaded, spin.minimum()), spin.maximum())
+    if isinstance(spin, QDoubleSpinBox):
+        step = 10 ** -spin.decimals()
+        return loaded if abs(round(shown, spin.decimals()) - current) < step / 10 else current
+    return loaded if int(shown) == current else current
 
     
 # --------------------------------------------------------------------------
@@ -161,7 +240,7 @@ class OptionalNumber(QWidget):
         self.changed.emit()
 
     def value(self):
-        return self.spin.value() if self.check.isChecked() else None
+        return spin_value(self.spin) if self.check.isChecked() else None
 
     def set_value(self, v):
         self.check.blockSignals(True)
@@ -172,7 +251,7 @@ class OptionalNumber(QWidget):
         else:
             self.check.setChecked(True)
             self.spin.setEnabled(True)
-            self.spin.setValue(v)
+            set_spin(self.spin, v)
         self.check.blockSignals(False)
         self.spin.blockSignals(False)
 
