@@ -48,13 +48,14 @@ from ..output.output_frames import validate_filename_template
 
 from .helpers import (
     button,
-    dump_spec
+    dump_spec,
+    split_source,
 )
 
 from .tab_rules import RulesTab
 from .tab_sensors import SensorsTab
 from .tab_metadata import MetadataTab
-from .tab_startime import StartTimeTab
+from .tab_start_times import StartTimeTab
 from .tab_settings import SettingsTab
 
 HANDLED_TOP_LEVEL = {
@@ -201,14 +202,14 @@ class MainWindow(QMainWindow):
         self.sensors = SensorsTab()
         self.rules = RulesTab(self.available_names)
         self.metadata = MetadataTab()
-        self.startimes = StartTimeTab(self.source)
+        self.start_times = StartTimeTab(self.source)
         self.settings = SettingsTab()
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.rules, "Rules")
         self.tabs.addTab(self.sensors, "Sensors")
         self.tabs.addTab(self.metadata, "Metadata")
-        self.tabs.addTab(self.startimes, "Start Times")
+        self.tabs.addTab(self.start_times, "Start Times")
         self.tabs.addTab(self.settings, "Settings")
         self.tabs.currentChanged.connect(lambda *_: self._refresh_dependents())
 
@@ -219,9 +220,9 @@ class MainWindow(QMainWindow):
         bottom.addWidget(self.output_dir, 1)
         bottom.addWidget(button("Browse…", self.browse_output_folder))
         bottom.addSpacing(200)
-        self.plann = QCheckBox("plan")
-        self.plann.setToolTip("dry-run: plan extraction without decoding frames")
-        bottom.addWidget(self.plann)
+        self.plan_only = QCheckBox("plan")
+        self.plan_only.setToolTip("dry-run: plan extraction without decoding frames")
+        bottom.addWidget(self.plan_only)
         self.run_button = button("Run Deep-Framex", self.run_deep_framex)
         bottom.addWidget(self.run_button)
 
@@ -290,7 +291,7 @@ class MainWindow(QMainWindow):
         if meta:
             spec["metadata"] = meta
         spec.update(self.settings.to_dict())
-        spec.update(self.startimes.to_dict())
+        spec.update(self.start_times.to_dict())
         return spec
 
     def apply_spec(self, data: dict, path: str | None):
@@ -302,7 +303,7 @@ class MainWindow(QMainWindow):
         self.rules.from_list(data.get("rules"), warnings)
         self.metadata.from_dict(data.get("metadata"), warnings)
         self.settings.from_dict(data, warnings)
-        for key in self.startimes.from_dict(data, warnings):
+        for key in self.start_times.from_dict(data, warnings):
             self._extra[key] = data[key]  # malformed; kept verbatim
         if w := self._unused_mappings_warning():
             warnings.append(w)
@@ -355,7 +356,7 @@ class MainWindow(QMainWindow):
             self.sensors.validate(),
             self.metadata.validate(),
             self.settings.validate(),
-            self.startimes.validate(),
+            self.start_times.validate(),
         ):
             errors += e
             warnings += w
@@ -392,23 +393,33 @@ class MainWindow(QMainWindow):
                 rejected.append(f"deep-framex would reject this spec: {_count_from_one(str(exc))}")
         return rejected, [str(w.message) for w in caught]
 
-    def save(self, save_as: bool = False):
+    def _confirm_valid(self, action: str) -> bool:
+        """Validate for action ("Save" or "Run"); False if it should not go ahead.
+
+        Errors are shown and stop the action.  Warnings are shown with a
+        choice to go ahead anyway.
+        """
         self._refresh_dependents()
-        errors, warnings = self.validate_all()
+        errors, warnings = self.validate_all(for_run=action == "Run")
         if errors:
             QMessageBox.critical(
                 self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
             )
-            return
+            return False
         if warnings:
-            ans = QMessageBox.question(
+            answer = QMessageBox.question(
                 self,
                 "Warnings",
-                "\n".join(f"• {w}" for w in warnings) + "\n\nSave anyway?",
-                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+                "\n".join(f"• {w}" for w in warnings) + f"\n\n{action} anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             )
-            if ans != QMessageBox.StandardButton.Save:
-                return
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        return True
+
+    def save(self, save_as: bool = False):
+        if not self._confirm_valid("Save"):
+            return
         path = self._path
         if save_as or not path:
             path, _ = QFileDialog.getSaveFileName(
@@ -447,16 +458,7 @@ class MainWindow(QMainWindow):
             self._run_window.activateWindow()
             return
 
-        source_text = self.source.text().strip()
-        if not source_text:
-            QMessageBox.critical(self, "Cannot run", "Select a video source first.")
-            return
-        if Path(source_text).is_dir():
-            source_args = [source_text]
-        else:
-            source_args = [
-                path.strip() for path in source_text.split(",") if path.strip()
-            ]
+        source_args = split_source(self.source.text())
         if not source_args:
             QMessageBox.critical(self, "Cannot run", "Select a video source first.")
             return
@@ -466,23 +468,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Cannot run", "Choose an output folder.")
             return
 
-        self._refresh_dependents()
-        errors, warnings = self.validate_all(for_run=True)
-        if errors:
-            QMessageBox.critical(
-                self, "Fix these problems first", "\n".join(f"• {e}" for e in errors)
-            )
+        if not self._confirm_valid("Run"):
             return
-        if warnings:
-            answer = QMessageBox.question(
-                self,
-                "Warnings",
-                "\n".join(f"• {warning}" for warning in warnings)
-                + "\n\nRun anyway?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
 
         spec_path = None
         try:
@@ -520,7 +507,7 @@ class MainWindow(QMainWindow):
             "--output",
             output_dir,
         ]
-        if self.plann.isChecked():
+        if self.plan_only.isChecked():
             arguments.append("--plan")
 
         output_window = ProcessOutputWindow(spec_path, self)
@@ -549,7 +536,7 @@ class MainWindow(QMainWindow):
 
         if folder:
             self.source.setText(folder)
-            self.startimes.refresh_files()
+            self.start_times.refresh_files()
 
     def select_files(self):
         start = str(Path(self._path).parent) if self._path else ""
@@ -564,7 +551,7 @@ class MainWindow(QMainWindow):
 
         if files:
             self.source.setText(','.join(files))
-            self.startimes.refresh_files()
+            self.start_times.refresh_files()
 
 
 def _count_from_one(message: str) -> str:

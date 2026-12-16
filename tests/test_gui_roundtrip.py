@@ -354,7 +354,7 @@ def test_library_warnings_are_shown(window):
 
 def test_manual_start_time_without_timezone_is_an_error(window):
     load(window, "rules:\n  - interval_s: 5\n")
-    window.startimes.dialog.set_mappings({"a.mp4": "2025-11-15T10:00:00"})
+    window.start_times.dialog.set_mappings({"a.mp4": "2025-11-15T10:00:00"})
     errors, _ = window.validate_all()
     assert any("no timezone" in e for e in errors)
 
@@ -374,3 +374,63 @@ def test_typed_unsupported_extension_warns(window):
     assert "'.png'" in window.settings.template_warn.text()
     _, warnings = window.validate_all()
     assert any("'.png'" in w for w in warnings)
+
+
+# --------------------------------------------------------------------------
+# Save / Run share one validate-and-confirm step
+# --------------------------------------------------------------------------
+def test_save_writes_the_spec_when_it_is_valid(window, monkeypatch, tmp_path):
+    target = tmp_path / "spec.yaml"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{utc}.jpg"\n')
+    window.save()
+    assert yaml.safe_load(target.read_text())["rules"] == [{"interval_s": 5.0}]
+
+
+def test_save_stops_when_warnings_are_cancelled(window, monkeypatch, tmp_path, dialogs):
+    target = tmp_path / "spec.yaml"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    load(window, 'rules:\n  - interval_s: 5\nfilename_template: "{video_stem}.jpg"\n')  # no {utc}
+    window.save()  # the dialogs fixture answers Cancel
+    assert not target.exists()
+    assert any(kind == "question" and "Save anyway?" in text for kind, text in dialogs)
+
+
+def test_run_stops_on_errors(window, monkeypatch, dialogs):
+    started = []
+    monkeypatch.setattr(
+        "deep_framex.gui.spec_editor.ProcessOutputWindow.start", lambda *a: started.append(a)
+    )
+    load(window, "rules:\n  - interval_m: 5\n")  # no position source
+    window.source.setText("/videos/dive1.mp4")
+    window.run_deep_framex()
+    assert started == []
+    assert any(kind == "critical" for kind, _text in dialogs)
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def test_refill_combo_keeps_what_the_combo_shows(app):
+    from deep_framex.gui.helpers import NoScrollComboBox, editable_combo, refill_combo
+
+    editable = editable_combo(["a", "b"])
+    editable.setEditText("typed")
+    refill_combo(editable, ["x", "y"])
+    assert editable.currentText() == "typed"
+    assert [editable.itemText(i) for i in range(editable.count())] == ["x", "y"]
+
+    fixed = NoScrollComboBox()
+    fixed.addItems(["a", "b"])
+    fixed.setCurrentText("b")
+    refill_combo(fixed, ["x"])
+    assert fixed.currentText() == "b"  # kept, and added back to the items
+    assert [fixed.itemText(i) for i in range(fixed.count())] == ["x", "b"]
+
+
+def test_split_source(tmp_path):
+    from deep_framex.gui.helpers import split_source
+
+    assert split_source("") == []
+    assert split_source(f"  {tmp_path}  ") == [str(tmp_path)]
+    assert split_source("/v/a.mp4, /v/b.mp4,") == ["/v/a.mp4", "/v/b.mp4"]

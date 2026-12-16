@@ -2,7 +2,7 @@
 manual overrides (the spec's ``video_start_times``)."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -36,6 +36,7 @@ from .helpers import (
     Quoted,
     parse_iso,
     iso_utc,
+    split_source,
 )
 
 
@@ -50,7 +51,9 @@ _TZ_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
 # Start time resolution
 # --------------------------------------------------------------------------
 
-class VideoProbeCache:
+class ProbeResult:
+    """What probing one video found: its creation_time, or why it failed."""
+
     def __init__(self, extracted: datetime | None = None, error: str | None = None):
         self.extracted = extracted
         self.error = error
@@ -68,7 +71,7 @@ class StartTimeResult:
 def resolve_start_time(
     filename: Path,
     video_start_times: dict[str, str],
-    probe_cache: VideoProbeCache | None,
+    probe_result: ProbeResult | None,
 ) -> StartTimeResult:
     """Resolve one video's start time as a run would: a manual
     ``video_start_times`` entry wins, otherwise the creation_time tag."""
@@ -77,11 +80,11 @@ def resolve_start_time(
         if to_qdt(manual) is None:
             return StartTimeResult(manual, "manual", f"'{manual}' is not a valid ISO 8601 time")
         return StartTimeResult(manual, "manual")
-    if probe_cache is None:
+    if probe_result is None:
         return StartTimeResult(source="creation_time")  # probe still running
-    if probe_cache.error:
-        return StartTimeResult(source="creation_time", error=probe_cache.error)
-    return StartTimeResult(probe_cache.extracted.strftime("%Y-%m-%dT%H:%M:%SZ"), "creation_time")
+    if probe_result.error:
+        return StartTimeResult(source="creation_time", error=probe_result.error)
+    return StartTimeResult(probe_result.extracted.strftime("%Y-%m-%dT%H:%M:%SZ"), "creation_time")
 
 
 class ProbeWorker(QObject):
@@ -93,11 +96,11 @@ class ProbeWorker(QObject):
         super().__init__()
         self.files = files
 
-    def _try_probe(self, path: Path) -> VideoProbeCache:
+    def _try_probe(self, path: Path) -> ProbeResult:
         try:
-            return VideoProbeCache(probe_video(path).utc_start)
+            return ProbeResult(probe_video(path).utc_start)
         except Exception as exc:
-            return VideoProbeCache(error=str(exc))
+            return ProbeResult(error=str(exc))
 
     def run(self):
         results = [self._try_probe(path) for path in self.files]
@@ -201,7 +204,7 @@ class StartTimeTab(QWidget):
     def __init__(self, source=None):
         super().__init__()
         self.video_files: list[Path] = []
-        self._probe_cache: list[VideoProbeCache] = []
+        self._probe_results: list[ProbeResult] = []
         self._preview_thread: QThread | None = None
         self._preview_worker: ProbeWorker | None = None
 
@@ -256,18 +259,18 @@ class StartTimeTab(QWidget):
 
     # ---- folder / files ---------------------------------------------------------
     def refresh_files(self):
-        folder_text = self.source.text().strip()
-        if not folder_text:
+        paths = split_source(self.source.text())
+        if not paths:
             return
-        folder = Path(folder_text)
+        folder = Path(paths[0])
         if not folder.is_dir():
-            self.video_files = [Path(p.strip()) for p in folder_text.split(",") if p.strip()]
+            self.video_files = [Path(p) for p in paths]
         else:
             self.video_files = sorted(
                 (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS),
                 key=lambda p: p.name.lower(),
             )
-        self._probe_cache = []
+        self._probe_results = []
         self.populate_table()
         self.refresh_preview()
 
@@ -286,7 +289,7 @@ class StartTimeTab(QWidget):
 
     def _apply_probe_results(self, results):
         self.loading.setVisible(False)
-        self._probe_cache = results
+        self._probe_results = results
         self.refresh_preview()
 
     def populate_table(self):
@@ -307,11 +310,11 @@ class StartTimeTab(QWidget):
         if not self.video_files:
             return
         manual = self.dialog.mappings()
-        probing = len(self._probe_cache) != len(self.video_files)
+        probing = len(self._probe_results) != len(self.video_files)
         self.table.setUpdatesEnabled(False)  # no repaints while filling
         try:
             for row, path in enumerate(self.video_files):
-                cache = None if probing else self._probe_cache[row]
+                cache = None if probing else self._probe_results[row]
                 result = resolve_start_time(path, manual, cache)
                 start_item = self.table.item(row, 1)
                 source_item = self.table.item(row, 2)
@@ -400,10 +403,10 @@ class StartTimeTab(QWidget):
                     "e.g. 2025-11-15T10:00:00Z."
                 )
 
-        if len(self._probe_cache) == len(self.video_files):
+        if len(self._probe_results) == len(self.video_files):
             manual = self.dialog.mappings()
             missing = [
-                p.name for p, c in zip(self.video_files, self._probe_cache)
+                p.name for p, c in zip(self.video_files, self._probe_results)
                 if p.name not in manual and c.error
             ]
             if missing:

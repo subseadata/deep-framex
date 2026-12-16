@@ -1,74 +1,26 @@
 
 """Editor tab for global output, sampling, performance, and XMP options."""
 
-import copy
-import csv
 import os
-import re
-import string
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
 
-import yaml
-from PySide6.QtCore import (
-    QDate,
-    QDateTime,
-    QRegularExpression,
-    Qt,
-    QTime,
-    QTimeZone,
-    Signal,
-)
-from PySide6.QtGui import QKeySequence, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDateTimeEdit,
-    QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QMainWindow,
-    QMenu,
-    QMessageBox,
-    QPushButton,
-    QRadioButton,
-    QScrollArea,
     QSpinBox,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
-    QToolButton,
     QVBoxLayout,
-    QWidget,
-    QProgressBar
+    QWidget
 )
 
 from .helpers import (
-    button,
     hint,
-    arrow_buttons,
     number_spin,
-    make_table,
-    from_qdt,
-    to_qdt,
-    utc_edit,
-    now_utc_iso,
-    remove_selected_row,
     OptionalNumber,
-    refill_combo,
     Quoted,
-    editable_combo,
     set_spin,
     spin_value,
 )

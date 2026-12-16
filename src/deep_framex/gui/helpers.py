@@ -2,6 +2,8 @@
 """Helper functions used throughout the GUI for YAML serialization, UTC conversion, and Qt widgets."""
 
 from datetime import datetime, timezone
+from pathlib import Path
+
 import yaml
 
 from PySide6.QtCore import (
@@ -147,7 +149,10 @@ def now_utc_iso(add_secs: int = 0) -> str:
     return from_qdt(q)
 
 
-class NoScrollQDateTimeEdit(QDateTimeEdit):
+class _NoScrollUnlessFocused:
+    """Mixin: ignore the mouse wheel unless the widget has focus, so scrolling
+    a form does not change the combo or date edit under the pointer."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -157,6 +162,15 @@ class NoScrollQDateTimeEdit(QDateTimeEdit):
             super().wheelEvent(event)
         else:
             event.ignore()
+
+
+class NoScrollQDateTimeEdit(_NoScrollUnlessFocused, QDateTimeEdit):
+    pass
+
+
+class NoScrollComboBox(_NoScrollUnlessFocused, QComboBox):
+    pass
+
 
 def utc_edit(iso: str | None = None) -> QDateTimeEdit:
     w = NoScrollQDateTimeEdit()
@@ -266,20 +280,8 @@ def number_spin(decimals=3, lo=-1e9, hi=1e9, suffix="", value=0.0) -> QDoubleSpi
     return s
 
 
-class NoScrollComboBox(QComboBox):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def wheelEvent(self, event):
-        if self.hasFocus():
-            super().wheelEvent(event)
-        else:
-            event.ignore()
-
 def editable_combo(items=(), placeholder="") -> QComboBox:
     c = NoScrollComboBox()
-    c.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     c.setEditable(True)
     c.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
     c.addItems(list(items))
@@ -291,16 +293,35 @@ def editable_combo(items=(), placeholder="") -> QComboBox:
 
 
 def refill_combo(combo: QComboBox, items):
-    """Replace the items of a non-editable combo, keeping the current choice."""
+    """Replace a combo's items, keeping what it shows.
+
+    An editable combo keeps the typed text, with no item selected.  A
+    non-editable one keeps its current choice, which is added to the items
+    if it is no longer among them.
+    """
     cur = combo.currentText()
-    items = list(items)
-    if cur and cur not in items:
+    items = [str(i) for i in items]
+    if not combo.isEditable() and cur and cur not in items:
         items.append(cur)
     combo.blockSignals(True)
     combo.clear()
     combo.addItems(items)
-    combo.setCurrentText(cur)
+    if combo.isEditable():
+        combo.setCurrentIndex(-1)
+        combo.setEditText(cur)
+    else:
+        combo.setCurrentText(cur)
     combo.blockSignals(False)
+
+
+def split_source(text: str) -> list[str]:
+    """The Source field as paths: one directory, or comma-separated video files."""
+    text = text.strip()
+    if not text:
+        return []
+    if Path(text).is_dir():
+        return [text]
+    return [p.strip() for p in text.split(",") if p.strip()]
 
 
 def _select_row_of(table: QTableWidget, widget):

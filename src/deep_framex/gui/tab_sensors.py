@@ -8,7 +8,6 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QDateTime,
     QRegularExpression,
     Qt,
 )
@@ -16,7 +15,6 @@ from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QComboBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -42,14 +40,13 @@ from .helpers import (
     hint,
     arrow_buttons,
     make_table,
-    from_qdt,
-    to_qdt,
     utc_edit,
     now_utc_iso,
     remove_selected_row,
     OptionalNumber,
     Quoted,
     editable_combo,
+    refill_combo,
     FlowList,
     parse_iso,
     iso_utc,
@@ -102,17 +99,6 @@ def read_csv_preview(path: str, nrows: int = 6) -> list[list[str]]:
             return rows
     except OSError:
         return []
-
-
-def set_items(combo: QComboBox, items):
-    """Replace the items of an editable combo, keeping the typed text."""
-    text = combo.currentText()
-    combo.blockSignals(True)
-    combo.clear()
-    combo.addItems([str(i) for i in items])
-    combo.setCurrentIndex(-1)
-    combo.setEditText(text)
-    combo.blockSignals(False)
 
 
 # --------------------------------------------------------------------------
@@ -435,9 +421,9 @@ class SensorsTab(QWidget):
             self.preview.setColumnCount(0)
         # combos
         for r in range(self.ts_table.rowCount()):
-            set_items(self.ts_table.cellWidget(r, 0), self._headers)
+            refill_combo(self.ts_table.cellWidget(r, 0), self._headers)
         for r in range(self.map_table.rowCount()):
-            set_items(self.map_table.cellWidget(r, 1), self._headers)
+            refill_combo(self.map_table.cellWidget(r, 1), self._headers)
 
     # ---- timestamp column rows -------------------------------------------------
     def _ts_columns(self) -> list[str]:
