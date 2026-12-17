@@ -30,8 +30,12 @@ Examples:
     {cruise_id}_{video_stem}_{utc}.jpg      — cruise + source video
     frame_{utc}_{offset_s:.1f}s.jpg         — offset with one decimal place
 
-The file extension is taken from the template string.  If no template is
-supplied the default pattern is used:
+The file extension is taken from the rendered filename.  If it does not end
+in a supported extension (.jpg, .jpeg, .tif, .tiff), ".jpg" is appended, so
+"{utc}_{depth}" (which renders e.g. "..._371.2") becomes "..._371.2.jpg".
+A template ending in an image format that cannot be written (.png, .gif,
+.bmp, .webp) is rejected by validate_filename_template instead.
+If no template is supplied the default pattern is used:
 
     {utc}_{video_stem}.jpg
 
@@ -65,6 +69,14 @@ from ..metadata.apply_metadata import _build_exif, _build_iptc, _build_xmp
 from ..models.core import ExtractedFrame, FrameMetadata
 
 _DEFAULT_TEMPLATE = "{utc}_{video_stem}.jpg"
+
+# Output extensions write_frame knows how to save; anything else gets ".jpg" appended.
+_SUPPORTED_SUFFIXES = (".jpg", ".jpeg", ".tif", ".tiff")
+
+# Image formats write_frame cannot save.  A template ending in one is rejected
+# up front rather than getting ".jpg" appended, which would quietly write
+# JPEG files named "....png.jpg".
+_UNSUPPORTED_IMAGE_SUFFIXES = (".png", ".gif", ".bmp", ".webp")
 
 # Fixed keys always available in the template context, regardless of sensor data.
 _BUILTIN_KEYS = {"utc", "video_stem", "offset_s", "index", "index1"}
@@ -215,7 +227,16 @@ def validate_filename_template(
                     identifying the bad key and suggesting the closest match.
         ValueError: if the template string is syntactically invalid as a
                     Python format string.
+        ValueError: if the template ends in an image extension that cannot
+                    be written, such as .png.
     """
+    if template.lower().endswith(_UNSUPPORTED_IMAGE_SUFFIXES):
+        ext = template[template.rfind("."):]
+        raise ValueError(
+            f"filename_template ends in '{ext}', which deep-framex cannot write. "
+            "End it in .jpg/.jpeg or .tif/.tiff, or leave the extension off for .jpg."
+        )
+
     all_keys = _BUILTIN_KEYS | set(sensor_keys) | set(metadata_keys)
     # Dummy values match the runtime types so numeric format specs
     # (e.g. {index:05d}, {depth:.1f}) validate the same way they render.
@@ -263,7 +284,8 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
         index:    zero-based frame number within the video.
 
     Returns:
-        Rendered filename string including extension.
+        Rendered filename string including extension.  ".jpg" is appended
+        when the rendered name does not end in a supported extension.
     """
     meta = frame.metadata
     context: dict = {}
@@ -278,7 +300,7 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
     effective = template if template is not None else _DEFAULT_TEMPLATE
 
     try:
-        return effective.format_map(context)
+        filename = effective.format_map(context)
     except (KeyError, ValueError, IndexError):
         if template is not None:
             print(
@@ -286,7 +308,11 @@ def _render_filename(frame: ExtractedFrame, template: str | None, index: int = 0
                 f"{meta.utc_timestamp.isoformat()}; using default.",
                 file=sys.stderr,
             )
-        return _DEFAULT_TEMPLATE.format_map(context)
+        filename = _DEFAULT_TEMPLATE.format_map(context)
+
+    if not filename.lower().endswith(_SUPPORTED_SUFFIXES):
+        filename += ".jpg"
+    return filename
 
 
 def _inject_jpeg_segments(jpeg_bytes: bytes, iptc_bytes: bytes, xmp_bytes: bytes) -> bytes:

@@ -14,10 +14,12 @@ dependencies = [
     "marimo>=0.23.13",
     "pandas>=3.0.3",
     "matplotlib>=3.11.0",
+    "pyside6>=6.12.1",
 ]
 
 [project.scripts]
 deep-framex = "deep_framex.cli:main"
+deep-framex-gui = "deep_framex.gui:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

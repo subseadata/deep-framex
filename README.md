@@ -2,6 +2,14 @@
 
 Frame extraction library for deep sea video. Frames are self-describing and metadata is embedded directly into image files so context travels with the frame into any downstream system.
 
+There are three ways to use it:
+
+- **GUI**: run `deep-framex` with no arguments to build a spec, preview the plan and extract, without writing YAML by hand.
+- **Command line**: `deep-framex <source> --spec <yaml>` for scripted and headless runs.
+- **Python library**: every pipeline stage can be imported on its own (see [Library API examples](#library-api-examples)).
+
+All three read the same YAML [extraction spec](#extraction-spec), so a spec saved from the GUI runs unchanged from the command line.
+
 ## Installation
 
 **uv:**
@@ -11,10 +19,77 @@ uv pip install git+https://github.com/subseadata/deep-framex
 
 **pip:**
 ```
-git clone <repo>
+git clone https://github.com/subseadata/deep-framex
 cd deep-framex
 pip install -e .
 ```
+
+Either one installs the `deep-framex` and `deep-framex-gui` commands. The GUI toolkit (PySide6) is a regular dependency, so there is nothing extra to install.
+
+## Using the GUI
+
+Run `deep-framex` with no arguments to open the GUI:
+
+```
+deep-framex                  # after installing with uv pip or pip
+uv run deep-framex           # from a clone of the repo, without installing
+deep-framex-gui spec.yaml    # open the GUI with an existing spec loaded
+```
+
+The GUI needs a display. Over SSH, or anywhere else without one, `deep-framex` exits with an error instead of opening the GUI. Use the [command line](#command-line-use) there.
+
+### The window
+
+- **Top bar**: **New**, **Load YAML…** (Ctrl+O), **Save** (Ctrl+S) and **Save as…** act on the spec file. **Source** holds the videos to extract from. Fill it with **Videos** (pick one or more files) or **Folder** (every video in a directory), or type paths in, separated by commas.
+- **Tabs**: one for each part of the spec, listed below.
+- **Bottom bar**: **Output folder** (default `frames`), the **plan** checkbox, and **Run Deep-Framex**.
+
+| Tab | What you set there | Spec keys |
+|---|---|---|
+| Rules | Sampling rules: a frame interval in seconds of video (`interval_s`) or metres travelled (`interval_m`), plus optional UTC periods and sensor constraints. The list on the left adds, duplicates, deletes and reorders rules. Constraint columns are picked from the names defined on the Sensors tab, plus `distance_along` once a sensor file maps both latitude and longitude. | `rules` |
+| Sensors | One entry per sensor CSV. Choose a file to preview its first rows, then pick the timestamp column (or separate date and time columns) and its format, map CSV columns to names, and set this logger's clock correction and interpolation window. | `sensors` |
+| Metadata | Key/value pairs embedded in every frame. **Add common field** offers the standard iFDO, IPTC, EXIF and XMP keys, and the **Written to** column shows where each key ends up. | `metadata` |
+| Start Times | The UTC start time of every video in the source, read from its `creation_time` tag. **Edit manual video start times** sets a time for files whose tag is missing or wrong. | `video_start_times` |
+| Settings | Filename template (a dropdown inserts variables), image format (JPEG or TIFF), sampling offset, default interpolation window, streaming output, worker count and XMP namespace. | `filename_template`, `initial_offset_s`, `interpolation_window`, `stream_output`, `max_workers`, `xmp_namespace_uri`, `xmp_namespace_prefix` |
+
+Every option is explained under [Extraction spec](#extraction-spec) below.
+
+### A typical run
+
+1. Choose the videos with **Videos** or **Folder**.
+2. On **Start Times**, check that every video has a start time. If a video's `creation_time` tag is missing or wrong, enter its start time by hand.
+3. On **Sensors**, add each sensor CSV and map the columns you need. Skip this tab if you have no sensor data.
+4. On **Rules**, set the frame interval and any periods or constraints.
+5. Add project metadata on **Metadata** and set the filename template on **Settings**.
+6. Tick **plan** and click **Run Deep-Framex**. This lists every frame that would be extracted, with its UTC time and sensor values, without decoding any video. Use it to check the frame count and the sensor alignment.
+7. Untick **plan**, choose the output folder, and run again to extract.
+8. **Save** the spec so you can rerun it later from the GUI or the command line.
+
+Run checks the spec first. Errors must be fixed before it will start; warnings list what looks wrong and let you continue anyway. Progress appears in a separate output window. If you close that window while extraction is still running, the GUI asks whether to stop it.
+
+### Good to know
+
+- **You don't need to save before running.** Run writes the current spec to a temporary file and passes it to the command-line tool, so your saved spec is not touched.
+- **Some spec keys can't be edited in the GUI.** `mappings`, `sensor_time_shift` and `sensor_start_time` are kept as they are when you load and save a spec, and the status bar names them after loading. A `mappings` block only takes effect with the command line's `--data` option, which the GUI doesn't have, so the GUI warns when a spec has one and no Sensors entry. To run that spec from the GUI, add the CSV on the Sensors tab; when a Sensors entry exists, `mappings` is ignored.
+- **Relative sensor CSV paths are looked up from the folder you launched `deep-framex` from, then from the spec's folder.** The Sensors tab preview and Run use the same lookup, so a run reads the file you previewed. The saved spec keeps the paths as you typed them; on the command line, a relative path is resolved only from the current folder. A relative **Output folder** is resolved from the launch folder.
+
+## Command-line use
+
+Passing a source and a spec runs extraction directly, with no GUI:
+
+```
+deep-framex <source> --spec <yaml> [--data <csv>] [--output <dir>] [--plan]
+```
+
+| Argument | Description |
+|---|---|
+| `source` | Directory of video files, or one or more explicit video paths |
+| `--spec` | Path to a YAML extraction spec (required) |
+| `--data` | Path to a single sensor CSV (optional; for several files use a `sensors` block in the spec) |
+| `--output` | Output directory for extracted frames (default: `./frames`) |
+| `--plan` | Dry run: print every planned frame with its UTC time and sensor values, then exit without decoding or writing anything |
+
+`deep-framex --help` lists the same options.
 
 ## Demo
 
@@ -41,19 +116,6 @@ uv run marimo edit notebooks/marimo/00-getting-started.py
 The notebooks read `clip.mp4`, `sensor.csv` and write `frames/` using paths relative to the working directory, so run them from `notebooks/marimo/` — `uv` still finds the project by walking up to the repo root. `uv run` builds the project environment (marimo and the plotting libraries are included as dependencies), so no separate install step is needed.
 
 `06-video-start.py`, `07-sensor-time.py` and `08-playground.py` download the same three larger clips (~75 MB each) into `EX-clips/` on demand via a button in the notebook; the rest run entirely on the bundled sample files.
-
-## Command-line use
-
-```
-deep-framex <source> --spec <yaml> [--data <csv>] [--output <dir>]
-```
-
-| Argument | Description |
-|---|---|
-| `source` | Directory of video files, or one or more explicit video paths |
-| `--spec` | Path to a YAML extraction spec (required) |
-| `--data` | Path to a single sensor CSV (optional; for several files use a `sensors` block in the spec) |
-| `--output` | Output directory for extracted frames (default: `./frames`) |
 
 
 ## Extraction spec
@@ -239,7 +301,7 @@ Timestamps with no timezone marker are assumed to be UTC, and the tool warns onc
 | Key | Default | Description |
 |---|---|---|
 | `metadata` | — | Arbitrary key/value pairs embedded in every frame (EXIF, IPTC, XMP, iFDO) |
-| `filename_template` | `{utc}_{video_stem}.jpg` | Output filename pattern — variables: `{utc}`, `{video_stem}`, `{offset_s}`, any mapping key, any metadata key |
+| `filename_template` | `{utc}_{video_stem}.jpg` | Output filename pattern — variables: `{utc}`, `{video_stem}`, `{offset_s}`, `{index}` / `{index1}` (zero- / one-based frame number within the video), any mapping key, any metadata key. End it in `.jpg` or `.tif`; with no extension, `.jpg` is added. Other image extensions (`.png`, `.gif`, `.bmp`, `.webp`) stop the run with an error |
 | `initial_offset_s` | `0.0` | Shift the `interval_s` sampling grid this many seconds from session start; `interval_m` rules are not affected |
 | `interpolation_window` | `2` | Sensor rows to use on each side when interpolating values; each `sensors` entry may override it |
 | `stream_output` | `false` | Write each frame immediately instead of buffering per video |
@@ -336,6 +398,7 @@ Each extraction run produces:
 | File | Description |
 |---|---|
 | `*.jpg` | Extracted frames with EXIF, IPTC, and XMP metadata embedded |
+| `*.tif` | Lossless frames, when the filename template ends in `.tif`; only EXIF is embedded for now, IPTC and XMP are not |
 | `ifdo.json` | iFDO dataset manifest — one entry per frame |
 | `biigle_metadata.csv` | Metadata CSV ready to upload to BIIGLE |
 
@@ -463,6 +526,7 @@ src/deep_framex/
 ├── extraction/      # open video containers and decode frames
 ├── metadata/        # embed metadata into image files (EXIF, IPTC, XMP), iFDO and BIIGLE manifests
 ├── output/          # write frames to disk
+├── gui/             # PySide6 spec editor, one module per tab
 └── utils/           # coordinate conversion, along-track distance, timestamp parsing, raw-log converters
 ```
 

@@ -81,3 +81,28 @@ def test_render_filename_distance_along():
         "dive01_000842m.jpg"
     assert _render_filename(frame, "{video_stem}_{distance_along:.1f}m.jpg") == \
         "dive01_842.5m.jpg"
+
+# _render_filename, missing extension gets .jpg appended.
+def test_render_filename_no_extension(frame):
+    assert _render_filename(frame, "{utc}_{depth}") == "20251015T102518000000_371.2.jpg"
+
+# _render_filename, unsupported extension gets .jpg appended (a run never gets
+# here: validate_filename_template rejects these templates first).
+def test_render_filename_unsupported_extension(frame):
+    assert _render_filename(frame, "{utc}.png") == "20251015T102518000000.png.jpg"
+
+# _render_filename, supported extensions are kept, case-insensitively.
+@pytest.mark.parametrize("ext", [".jpg", ".jpeg", ".tif", ".tiff", ".JPG", ".TIFF"])
+def test_render_filename_supported_extension_kept(frame, ext):
+    assert _render_filename(frame, "{utc}" + ext) == "20251015T102518000000" + ext
+
+# validate_filename_template rejects image extensions write_frame cannot save,
+# rather than letting the run write JPEGs named "....png.jpg".
+@pytest.mark.parametrize("template", ["{utc}.png", "{utc}_{video_stem}.GIF", "{utc}.bmp", "{utc}.webp"])
+def test_validate_rejects_unsupported_image_extension(template):
+    with pytest.raises(ValueError, match="cannot write"):
+        validate_filename_template(template, [], [])
+
+# A template with no extension is still accepted; .jpg is appended when rendering.
+def test_validate_accepts_template_without_extension():
+    validate_filename_template("{utc}_{depth}", ["depth"], [])

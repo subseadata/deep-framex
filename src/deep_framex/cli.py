@@ -1,9 +1,11 @@
 """Command-line interface for deep-framex
 
-Entry point: __main__.py calls main(), which builds the argument parser
-and runs either the extraction pipeline or the planning (dry-run) step.
+Entry point: __main__.py calls main().  With no arguments it opens the GUI
+spec editor; otherwise it builds the argument parser and runs either the
+extraction pipeline or the planning (dry-run) step.
 
 Usage:
+    deep-framex                                    (opens the GUI)
     deep-framex <source> --spec <yaml> [--output <dir>]
     deep-framex <source> --spec <yaml> --plan [--data <csv>]
 
@@ -14,6 +16,7 @@ Usage:
 """
 
 import argparse
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -149,8 +152,36 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return 1
 
 
+def launch_gui() -> None:
+    """Open the GUI spec editor.
+
+    The GUI is imported here, not at module level, so command-line runs never
+    load Qt.  On Linux with no display (e.g. over SSH) Qt would abort with an
+    unhelpful error, so that case exits early with a pointer to the CLI.
+    """
+    if sys.platform.startswith("linux") and not (
+        os.environ.get("DISPLAY")
+        or os.environ.get("WAYLAND_DISPLAY")
+        or os.environ.get("QT_QPA_PLATFORM")  # e.g. offscreen, vnc: Qt needs no display
+    ):
+        print(
+            "Error: no display found, so the GUI cannot open.\n"
+            "For a headless run pass a source and spec: "
+            "deep-framex <source> --spec <yaml>  (see deep-framex --help)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    from .gui import main as gui_main
+
+    gui_main()
+
+
 def main() -> None:
-    """Build the argument parser and run the extraction or planning pipeline.
+    """Open the GUI when run with no arguments, otherwise run the CLI.
+
+    With no arguments, opens the GUI spec editor (see launch_gui).  With
+    arguments, builds the argument parser and runs the extraction or
+    planning pipeline.
 
     CLI Arguments:
         source      one or more video file paths, or a single directory path
@@ -160,9 +191,16 @@ def main() -> None:
         --data      path to a single sensor CSV (optional; multi-file runs put
                     the paths in the spec's 'sensors' block instead)
     """
+    if len(sys.argv) == 1:
+        launch_gui()
+        return
+
     parser = argparse.ArgumentParser(
         prog="deep-framex",
-        description="Extract annotated frames from deep sea video.",
+        description=(
+            "Extract annotated frames from deep sea video. "
+            "Run with no arguments to open the GUI spec editor."
+        ),
     )
     parser.add_argument(
         "source",
